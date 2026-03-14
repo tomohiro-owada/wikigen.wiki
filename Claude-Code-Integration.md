@@ -1,77 +1,118 @@
 # Claude Code Integration
 
-wikigen leverages Claude Code as its core analysis engine, using Claude Code's native tools (Read, Grep, Glob, Bash) to directly access and analyze repository source code. Rather than using embedding pipelines or RAG (Retrieval-Augmented Generation) systems, wikigen invokes Claude Code as a subprocess, passes repository directories via tool directives, and receives structured responses (XML for structure determination, markdown for page generation). This architecture enables accurate, code-based documentation generation without additional infrastructure dependencies.
+wikigen integrates with Claude Code through the Claude CLI to dynamically analyze repositories and generate comprehensive wiki documentation. The integration leverages Claude's ability to read and examine source code directly, enabling intelligent structure determination and context-aware content generation. This page explains how wikigen invokes Claude, manages system prompts, processes XML responses, and handles tool access constraints.
 
-The integration operates through two distinct prompt phases: an initial structure determination phase that analyzes the codebase and proposes optimal wiki pages, followed by per-page generation phases that create individual documentation pages. Both phases rely on critical system prompts that enforce response format requirements and control tool use permissions.
+## Overview
 
-## Two-Prompt System Overview
+wikigen uses a two-phase approach powered by Claude Code:
 
-wikigen uses two types of prompts sent to Claude Code, each with distinct purposes, inputs, and outputs:
+1. **Phase 1 (Structure Determination)**: Claude analyzes the codebase and returns an XML structure defining all required wiki pages.
+2. **Phase 2 (Content Generation)**: Claude generates the markdown content for each individual page, referencing the codebase directly.
 
-```mermaid
-graph TD
-    A["Repository Code"] --> B["Phase 1: Structure Determination"]
-    B --> C["structurePrompt()"]
-    C --> D["Claude Code analyzes codebase"]
-    D --> E["Returns XML structure"]
-    E --> F["Parse wiki_structure XML"]
-    F --> G["Extract page metadata"]
-    G --> H["Phase 2: Per-Page Generation"]
-    H --> I["pagePrompt() for each page"]
-    I --> J["Claude Code generates markdown"]
-    J --> K["Write .md files directly"]
-    K --> L["GitHub Wiki output"]
-```
+Both phases invoke the Claude CLI with specific configurations and system prompts to ensure consistent output and proper handling of XML responses.
 
-### Structure Determination Prompt
+## Claude CLI Invocation
 
-The structure determination prompt (`structurePrompt` function) is executed once per wiki project. Its purpose is to analyze the repository codebase and determine which documentation pages are needed based on actual code evidence.
+### The `claudeCall` Function
 
-**Prompt Content:**
-
-The structure prompt instructs Claude Code to:
-
-1. Act as an expert software architect and technical writer
-2. Use Read, Grep, Glob, and Bash tools to examine the codebase thoroughly
-3. Analyze the repositories and create pages ONLY for categories where substantial code evidence exists
-4. Return results in well-formed XML format (no markdown wrapping)
-
-Key sections of the prompt include:
+The `claudeCall` function (main.go:116-143) is the core mechanism for invoking the Claude CLI. It constructs command-line arguments and manages the invocation process.
 
 ```go
-func structurePrompt(projectName string, repos []string, language string) string {
-    langName := languageName(language)
-    repoList := strings.Join(repos, ", ")
+func claudeCall(claudePath, model string, repoDirs []string, systemPrompt, prompt, workDir string) (string, error) {
+	args := []string{"-p", "--output-format", "text", "--dangerously-skip-permissions"}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	for _, dir := range repoDirs {
+		args = append(args, "--add-dir", dir)
+	}
+	if systemPrompt != "" {
+		args = append(args, "--system-prompt", systemPrompt)
+	}
 
-    return fmt.Sprintf(`You are an expert software architect and technical writer.
-Analyze the following repositories and design a comprehensive wiki structure.
+	cmd := exec.Command(claudePath, args...)
+	cmd.Stdin = strings.NewReader(prompt)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
 
-Project: %s
-Repositories: %s
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("claude: %v\nstderr: %s", err, stderr.String())
+	}
+
+	return strings.TrimSpace(stdout.String()), nil
+}
+```
+
+### Key Command-Line Arguments
+
+| Argument | Purpose | Source |
+|----------|---------|--------|
+| `-p` | Interactive mode with streaming output | main.go:117 |
+| `--output-format text` | Request text output format | main.go:117 |
+| `--dangerously-skip-permissions` | Allow Claude to access directories without permission prompts | main.go:117 |
+| `--model <name>` | Specify Claude model (e.g., haiku, sonnet, opus) | main.go:118-120 |
+| `--add-dir <path>` | Add repository directory for Claude to analyze | main.go:121-123 |
+| `--system-prompt <prompt>` | Enforce XML response formatting requirements | main.go:124-126 |
+
+The `-p` flag is essential for the interactive mode that enables streaming and proper handling of both standard output and system prompt enforcement.
+
+### Input and Output Handling
+
+The prompt text is passed via stdin (main.go:129), and the output is captured from stdout. This design allows wikigen to:
+- Feed large prompts without command-line length limitations
+- Capture complete responses asynchronously
+- Process output through cleaning and parsing functions
+
+## XML System Prompt Enforcement
+
+### Critical XML Formatting Requirements
+
+wikigen uses a critical system prompt to ensure Claude returns well-formed XML without markdown formatting:
+
+```
+CRITICAL INSTRUCTIONS FOR XML RESPONSES:
+When the user requests XML output (e.g., wiki_structure, or any XML format):
+1. Return ONLY the raw XML - no markdown code fences, no backticks, no explanation
+2. Do NOT wrap XML in triple backticks or markdown code blocks
+3. Do NOT add any text before or after the XML
+4. Start directly with the opening XML tag and end with the closing XML tag
+5. Ensure the XML is well-formed and valid
+```
+
+This system prompt (main.go:175-181) is conditionally passed during the structure determination phase to prevent Claude from wrapping XML in markdown code blocks, which would break the parsing logic.
+
+### When System Prompt is Applied
+
+- **Structure Phase**: System prompt is applied (main.go:529)
+- **Page Generation Phase**: System prompt is NOT applied (main.go:594) because individual page generation returns markdown content, not XML
+
+## Two-Prompt Architecture
+
+### Phase 1: Structure Determination
+
+The `structurePrompt` function (main.go:183-272) instructs Claude to analyze the codebase and design a comprehensive wiki structure. It:
+
+1. Requests analysis of repositories using Claude tools (Read, Grep, Glob, Bash)
+2. Defines documentation categories (Core: factual from code; Inferred: high-confidence patterns)
+3. Specifies multi-repository rules and page creation guidelines
+4. Requests XML output with specific structure
+
+**Key excerpt from structurePrompt:**
+
+```
 You have full access to ALL repository source code via the tools available to you.
 USE the Read, Grep, Glob, and Bash tools to thoroughly examine the codebase before designing the structure.
 
 Your task is to determine what documentation pages are needed based on WHAT ACTUALLY EXISTS in the codebase.
 Do NOT create pages for things that don't exist in the repositories.
-
-IMPORTANT: All content will be written in %s.
-...
-`, projectName, repoList, langName)
-}
 ```
 
-**Predefined Categories:**
-
-The prompt includes a structured list of documentation categories that Claude should consider:
-
-- **Core Documentation (from code — factual)**: System Overview, Architecture, API Specification, Data Model, Routing & Navigation, State Management, Component Catalog, Configuration & Environment, Build & Deployment, Testing Strategy, Authentication & Authorization, Error Handling, External Integrations
-
-- **Inferred Documentation (from code patterns)**: Processing Flows, Security Design, Performance Considerations
-
-**Output Format:**
-
-The structure prompt explicitly requests XML output in this format:
+**XML Output Structure:**
 
 ```xml
 <wiki_structure>
@@ -81,7 +122,7 @@ The structure prompt explicitly requests XML output in this format:
     <page id="page-1">
       <title>[Page title]</title>
       <filename>[Page-Filename]</filename>
-      <description>[What this page covers]</description>
+      <description>[What this page covers and WHY it's needed]</description>
       <importance>high|medium|low</importance>
       <relevant_files>
         <file_path>[Actual file path in the repo]</file_path>
@@ -94,477 +135,337 @@ The structure prompt explicitly requests XML output in this format:
 </wiki_structure>
 ```
 
-Sources: [main.go:183-273](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+This XML is parsed by the `parsePages` function to extract page metadata.
 
-### Per-Page Generation Prompt
+### Phase 2: Page Generation
 
-The per-page generation prompt (`pagePrompt` function) is executed once for each page determined by the structure phase. Its purpose is to generate a complete, production-ready markdown page for a single topic.
+The `pagePrompt` function (main.go:275-361) instructs Claude to generate markdown content for a specific wiki page. It:
 
-**Prompt Content:**
+1. Provides the page title and description
+2. Lists all other pages for cross-linking
+3. Specifies content requirements (sections, diagrams, code snippets, citations)
+4. Enforces writing style and quality rules
+5. Instructs Claude to use the Write tool to create the markdown file
 
-The page prompt includes:
+**Key excerpt from pagePrompt:**
 
-1. The specific page to generate (title, filename, description from the structure XML)
-2. A complete list of all other pages in the wiki (for cross-linking context)
-3. The project name and repository list
-4. Detailed instructions for generating GitHub Wiki-compatible Markdown
-5. Content requirements including:
-   - Introduction (1-2 paragraphs)
-   - Detailed sections with ## and ### headings
-   - Mermaid diagrams for architecture concepts
-   - Tables for structured information
-   - Code snippets from actual source files
-   - Source citations (CRITICAL requirement: cite source files and line numbers)
-   - Cross-page links using GitHub Wiki format
+```
+## Output Instructions (CRITICAL)
+- Use the Write tool to write the wiki page content to the file: [Filename].md
+- The file content MUST start with: # [Page Title]
+- Then a blank line, then the intro paragraph, then the rest of the content
+- Use ## for major sections, ### for subsections
+- End with a "Related Pages" section
+- Do NOT output the wiki content to stdout — ONLY write it to the file
+- Do NOT include any commentary, summary, or explanation in the file
+```
 
-**Code Structure:**
+Unlike the structure phase, page generation does not include a system prompt, allowing Claude to embed code formatting naturally in markdown.
 
-```go
-func pagePrompt(page WikiPage, allPages []WikiPage, projectName string,
-                repos []string, language string) string {
-    langName := languageName(language)
-    repoList := strings.Join(repos, ", ")
+## Claude Tool Access
 
-    var pageList strings.Builder
-    for _, p := range allPages {
-        if p.ID != page.ID {
-            pageList.WriteString(fmt.Sprintf("- [%s](%s) — %s\n",
-                p.Title, p.Filename, p.Description))
-        }
-    }
+Both prompts explicitly grant Claude access to repository analysis tools:
 
-    return fmt.Sprintf(`You are an expert technical writer creating a wiki page.
-
-Project: %s
-Repositories: %s
-
+```
 You have full access to ALL repository source code via the tools available to you.
-USE the Read, Grep, Glob, and Bash tools to read actual source files before writing.
+USE the Read, Grep, Glob, and Bash tools to thoroughly examine the codebase before designing the structure.
 Do NOT guess or speculate — read the code first, then document what you find.
-
-## Your Task
-Write the wiki page: **%s**
-Page description: %s
-...
-`, projectName, repoList, page.Title, page.Description)
-}
 ```
 
-**Key Writing Requirements:**
+Claude can invoke:
+- **Read**: Read file contents directly
+- **Grep**: Search for keywords and patterns in files
+- **Glob**: Find files matching patterns
+- **Bash**: Execute shell commands for analysis (e.g., git log, git diff)
 
-The prompt includes explicit quality rules:
+These tools are passed via the `--add-dir` argument, which gives Claude full filesystem access to the cloned repositories.
 
-- **Facts from code**: Always include with source citations
-- **High-confidence inferences**: Include with evidence
-- **Pure speculation**: NEVER include — omit entirely without mentioning the absence
-- **Minimum source citations**: MUST cite AT LEAST 5 different source files per page
-- **Output format**: Must start with `# {Page Title}`, then blank line, then content
-- **Output method**: Use Write tool to create `.md` file in the output directory
+## Response Processing Pipeline
 
-Sources: [main.go:275-362](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+### XML Response Cleaning
 
-## XML System Prompt with Critical Instructions
-
-The XML system prompt is a fixed system message that ensures Claude Code returns raw XML without markdown wrapping or explanatory text. This is essential for reliable parsing of the structure determination response.
-
-**System Prompt Content:**
-
-```go
-const xmlSystemPrompt = `CRITICAL INSTRUCTIONS FOR XML RESPONSES:
-When the user requests XML output (e.g., wiki_structure, or any XML format):
-1. Return ONLY the raw XML - no markdown code fences, no backticks, no explanation
-2. Do NOT wrap XML in triple backticks or markdown code blocks
-3. Do NOT add any text before or after the XML
-4. Start directly with the opening XML tag and end with the closing XML tag
-5. Ensure the XML is well-formed and valid`
-```
-
-**When Used:**
-
-The XML system prompt is applied only during the structure determination phase (Phase 1). It is NOT used during per-page generation (Phase 2), allowing Claude Code to generate markdown pages with comments and explanations as needed.
-
-**Rationale:**
-
-Without this strict instruction, Claude Code may wrap XML in markdown code fences (`` ``` ``), add introductory or closing text, or include thinking annotations. The system prompt prevents these issues by explicitly forbidding markdown wrapping and requiring raw XML output. This enables the `cleanXMLResponse()` function to reliably extract and parse the XML.
-
-Sources: [main.go:175-181](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
-
-## Claude CLI Invocation and Tool Use Directives
-
-All Claude Code calls are made through the `claudeCall()` function, which constructs the command-line invocation with appropriate flags and tool directives.
-
-### Function Signature and Arguments
-
-```go
-func claudeCall(claudePath, model string, repoDirs []string,
-                systemPrompt, prompt, workDir string) (string, error) {
-    args := []string{"-p", "--output-format", "text", "--dangerously-skip-permissions"}
-    if model != "" {
-        args = append(args, "--model", model)
-    }
-    for _, dir := range repoDirs {
-        args = append(args, "--add-dir", dir)
-    }
-    if systemPrompt != "" {
-        args = append(args, "--system-prompt", systemPrompt)
-    }
-
-    cmd := exec.Command(claudePath, args...)
-    cmd.Stdin = strings.NewReader(prompt)
-    if workDir != "" {
-        cmd.Dir = workDir
-    }
-
-    var stdout, stderr bytes.Buffer
-    cmd.Stdout = &stdout
-    cmd.Stderr = &stderr
-
-    if err := cmd.Run(); err != nil {
-        return "", fmt.Errorf("claude: %v\nstderr: %s", err, stderr.String())
-    }
-
-    return strings.TrimSpace(stdout.String()), nil
-}
-```
-
-### CLI Flags and Meaning
-
-| Flag | Value | Purpose |
-|------|-------|---------|
-| `-p` | (none) | Persistent mode - enables Claude Code tools (Read, Grep, Glob, Bash, Write) |
-| `--output-format` | `text` | Plain text output format (not JSON) |
-| `--dangerously-skip-permissions` | (none) | Allow tool execution without interactive prompts (required for batch/automation) |
-| `--model` | `haiku`/`sonnet`/`opus` | Optional model override (if not specified, uses default) |
-| `--add-dir` | `/path/to/repo` | Expose directory to Claude Code tools for Read/Grep/Glob/Bash access |
-| `--system-prompt` | XML system prompt | Applied only for structure determination phase |
-
-### Tool Use Directives
-
-The `--add-dir` flags control which tools Claude Code can access:
-
-- **Read**: Can read any file within added directories
-- **Grep**: Can search file contents within added directories
-- **Glob**: Can discover files matching patterns within added directories
-- **Bash**: Can execute git and other commands (context set to output directory via `cmd.Dir`)
-- **Write**: Can create/write files in the working directory (set via `cmd.Dir`)
-
-For structure determination, all repository directories are added via `--add-dir`. For per-page generation, all repository directories are again added, allowing Claude Code to reference code examples when writing pages.
-
-**Example Invocation for Structure Determination:**
-
-```bash
-claude -p \
-  --output-format text \
-  --dangerously-skip-permissions \
-  --add-dir /path/to/repo1 \
-  --add-dir /path/to/repo2 \
-  --system-prompt "CRITICAL INSTRUCTIONS FOR XML RESPONSES..." \
-  --model haiku \
-  < prompt_input.txt
-```
-
-Sources: [main.go:116-143](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
-
-## XML Response Handling and Parsing
-
-After Claude Code returns the structure determination response, wikigen applies several processing steps to extract the wiki structure.
-
-### Response Cleaning (`cleanXMLResponse`)
-
-The structure response may include markdown code fences, thinking annotations, or extraneous text despite the strict system prompt. The `cleanXMLResponse()` function normalizes the response:
+The `cleanXMLResponse` function (main.go:380-397) normalizes Claude's response before parsing:
 
 ```go
 func cleanXMLResponse(content string) string {
-    content = strings.TrimSpace(content)
-
-    // Remove markdown code fences if present
-    if strings.HasPrefix(content, "```") {
-        if idx := strings.Index(content, "\n"); idx != -1 {
-            content = content[idx+1:]
-        }
-        if idx := strings.LastIndex(content, "```"); idx != -1 {
-            content = content[:idx]
-        }
-        content = strings.TrimSpace(content)
-    }
-
-    // Trim to last </wiki_structure> tag
-    if idx := strings.LastIndex(content, "</wiki_structure>"); idx != -1 {
-        content = content[:idx+len("</wiki_structure>")]
-    }
-
-    // Remove thinking annotations if present
-    content = strings.ReplaceAll(content, "/no_think", "")
-    content = strings.ReplaceAll(content, "/think", "")
-
-    return content
+	content = strings.TrimSpace(content)
+	if strings.HasPrefix(content, "```") {
+		if idx := strings.Index(content, "\n"); idx != -1 {
+			content = content[idx+1:]
+		}
+		if idx := strings.LastIndex(content, "```"); idx != -1 {
+			content = content[:idx]
+		}
+		content = strings.TrimSpace(content)
+	}
+	if idx := strings.LastIndex(content, "</wiki_structure>"); idx != -1 {
+		content = content[:idx+len("</wiki_structure>")]
+	}
+	content = strings.ReplaceAll(content, "/no_think", "")
+	content = strings.ReplaceAll(content, "/think", "")
+	return content
 }
 ```
 
-**Cleaning Steps:**
+This function:
+1. Trims leading/trailing whitespace
+2. Removes markdown code fences (triple backticks) if present
+3. Strips content after closing XML tag
+4. Removes thinking block markers (`/think`, `/no_think`)
 
-1. **Trim whitespace**: Remove leading/trailing spaces
-2. **Remove markdown code fences**: Strip `` ``` `` and following/preceding text
-3. **Truncate to closing tag**: Keep only content through `</wiki_structure>`
-4. **Remove thinking tokens**: Strip `/think` and `/no_think` annotations
+### XML Parsing
 
-### XML Parsing (`parsePages`)
-
-Once cleaned, the XML is parsed using string operations (not an XML parser library) to extract individual page elements:
+The `parsePages` function (main.go:399-434) extracts structured page metadata from the XML response using string manipulation:
 
 ```go
 func parsePages(xml string) []WikiPage {
-    var pages []WikiPage
-    remaining := xml
-    for {
-        pageStart := strings.Index(remaining, "<page id=\"")
-        if pageStart == -1 {
-            break
-        }
-        remaining = remaining[pageStart:]
+	var pages []WikiPage
+	remaining := xml
+	for {
+		pageStart := strings.Index(remaining, "<page id=\"")
+		if pageStart == -1 {
+			break
+		}
+		remaining = remaining[pageStart:]
 
-        // Extract page id from: <page id="page-1">
-        idStart := strings.Index(remaining, "\"") + 1
-        idEnd := strings.Index(remaining[idStart:], "\"") + idStart
-        id := remaining[idStart:idEnd]
+		idStart := strings.Index(remaining, "\"") + 1
+		idEnd := strings.Index(remaining[idStart:], "\"") + idStart
+		id := remaining[idStart:idEnd]
 
-        // Extract title, filename, description from nested tags
-        title := extractTag(remaining, "title")
-        filename := extractTag(remaining, "filename")
-        desc := extractTag(remaining, "description")
+		title := extractTag(remaining, "title")
+		filename := extractTag(remaining, "filename")
+		desc := extractTag(remaining, "description")
 
-        // Auto-generate filename if not provided
-        if filename == "" && title != "" {
-            filename = titleToFilename(title)
-        }
+		if filename == "" && title != "" {
+			filename = titleToFilename(title)
+		}
 
-        if title != "" {
-            pages = append(pages, WikiPage{
-                ID: id, Title: title, Filename: filename, Description: desc,
-            })
-        }
+		if title != "" {
+			pages = append(pages, WikiPage{
+				ID: id, Title: title, Filename: filename, Description: desc,
+			})
+		}
 
-        // Move to next page element
-        pageEnd := strings.Index(remaining, "</page>")
-        if pageEnd == -1 {
-            break
-        }
-        remaining = remaining[pageEnd+7:]
-    }
-    return pages
+		pageEnd := strings.Index(remaining, "</page>")
+		if pageEnd == -1 {
+			break
+		}
+		remaining = remaining[pageEnd+7:]
+	}
+	return pages
 }
 ```
 
-### Tag Extraction Helper (`extractTag`)
-
-Individual XML tags are extracted by finding opening and closing tags and extracting content between them:
+The `extractTag` helper (main.go:436-449) extracts content between opening and closing XML tags:
 
 ```go
 func extractTag(s string, tag string) string {
-    open := fmt.Sprintf("<%s>", tag)
-    close := fmt.Sprintf("</%s>", tag)
-    start := strings.Index(s, open)
-    if start == -1 {
-        return ""
-    }
-    start += len(open)
-    end := strings.Index(s[start:], close)
-    if end == -1 {
-        return ""
-    }
-    return strings.TrimSpace(s[start : start+end])
+	open := fmt.Sprintf("<%s>", tag)
+	close := fmt.Sprintf("</%s>", tag)
+	start := strings.Index(s, open)
+	if start == -1 {
+		return ""
+	}
+	start += len(open)
+	end := strings.Index(s[start:], close)
+	if end == -1 {
+		return ""
+	}
+	return strings.TrimSpace(s[start : start+end])
 }
 ```
 
-Sources: [main.go:380-449](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+### Filename Transformation
 
-## Data Flow: Structure Determination Phase
+The `titleToFilename` function (main.go:451-458) converts page titles to valid GitHub Wiki filenames:
 
-The structure determination phase flows through multiple stages:
-
-```mermaid
-sequenceDiagram
-    participant Main as Main Process
-    participant Git as Git Clone
-    participant Claude as Claude Code
-    participant Parser as XML Parser
-    participant Output as File System
-
-    Main ->> Git: Clone repositories
-    Git -->> Main: Repository directories
-
-    Main ->> Claude: invoke claudeCall()
-    Claude ->> Claude: Read, Grep, Glob, Bash
-    Claude ->> Claude: Analyze codebase
-    Claude -->> Main: XML structure response
-
-    Main ->> Parser: cleanXMLResponse()
-    Parser -->> Main: Clean XML
-    Main ->> Parser: parsePages()
-    Parser -->> Main: []WikiPage
-
-    Main ->> Output: Create output directory
-    Main ->> Output: Write Home.md
-    Main ->> Output: Write _Sidebar.md
-
-    Main -->> Main: Continue to Phase 2
+```go
+func titleToFilename(title string) string {
+	replacer := strings.NewReplacer(
+		" ", "-", "/", "-", "\\", "-", ":", "-", "*", "", "?", "",
+		"\"", "", "<", "", ">", "", "|", "", "（", "-", "）", "",
+		"・", "-", "　", "-",
+	)
+	return replacer.Replace(title)
+}
 ```
 
-## Data Flow: Per-Page Generation Phase
+Spaces and special characters are converted to hyphens, and characters invalid in filenames are removed.
 
-Each page generation follows a similar pattern but with different prompts and outputs:
+## Processing Flow Diagram
+
+```mermaid
+flowchart TD
+    A["Start Structure Phase"] --> B["Prepare repoDirs<br/>via git clone"]
+    B --> C["Invoke Claude with<br/>structurePrompt<br/>+ xmlSystemPrompt"]
+    C --> D["Claude analyzes<br/>codebase via<br/>Read/Grep/Glob/Bash"]
+    D --> E["Return XML<br/>wiki_structure"]
+    E --> F["cleanXMLResponse<br/>strips markdown"]
+    F --> G["parsePages<br/>extracts page metadata"]
+    G --> H["Create Home.md<br/>and _Sidebar.md"]
+    H --> I["Start Page Phase<br/>Loop over pages"]
+    I --> J["Invoke Claude with<br/>pagePrompt<br/>no system prompt"]
+    J --> K["Claude reads code<br/>and generates markdown"]
+    K --> L["Claude uses Write<br/>tool to create .md file"]
+    L --> M["Verify file exists<br/>and size > 100 bytes"]
+    M --> N{Success?}
+    N -->|Yes| O["Move to next page"]
+    N -->|No, retries < 3| P["Retry up to 3 times"]
+    P --> J
+    N -->|No, max retries| Q["Log error to _errors.log"]
+    Q --> O
+    O --> R["All pages done?"]
+    R -->|No| I
+    R -->|Yes| S["Complete"]
+```
+
+## Integration with Parallel Processing
+
+The Claude integration works within wikigen's parallel architecture:
+
+- **Repository-level parallelism** (`-p` flag): Multiple projects can invoke Claude simultaneously via goroutines and semaphores (main.go:1020)
+- **Page-level parallelism** (`-pp` flag): Multiple pages within a project invoke Claude concurrently (main.go:567-617)
+
+Each Claude invocation is independent and includes all necessary context in its prompt, eliminating the need for inter-invocation state sharing.
+
+## Error Handling and Retries
+
+When a page generation fails:
+
+1. The error is logged to `_errors.log` with timestamp (main.go:462-470)
+2. The page file is deleted before retry (main.go:592)
+3. Up to 3 attempts are made per page (main.go:582)
+4. Success is confirmed by checking file existence and size (main.go:601-606)
+5. If all retries fail, a placeholder page is written (main.go:611)
+
+The `-retry` flag enables regeneration of failed pages without re-running structure determination (main.go:743-877).
+
+## Data Flow Diagram: Structure to Page Generation
 
 ```mermaid
 sequenceDiagram
-    participant Goroutine as Page Goroutine
-    participant Claude as Claude Code
-    participant Output as File System
-    participant Validate as Validation
+    participant wikigen as wikigen Process
+    participant claude as Claude CLI
+    participant fs as File System
 
-    Goroutine ->> Goroutine: Acquire semaphore slot
+    wikigen->>claude: claudeCall(structurePrompt, xmlSystemPrompt)
+    claude->>fs: Read, Grep, Glob, Bash<br/>analyze codebase
+    fs-->>claude: source code analysis
+    claude-->>wikigen: wiki_structure XML
 
-    Goroutine ->> Claude: invoke claudeCall()
-    Claude ->> Claude: Read, Grep, Glob
-    Claude ->> Claude: Generate markdown
-    Claude ->> Output: Write .md file
-    Output -->> Claude: File written
-    Claude -->> Goroutine: Completion
+    wikigen->>wikigen: cleanXMLResponse()
+    wikigen->>wikigen: parsePages(xml)
+    wikigen->>fs: write Home.md<br/>write _Sidebar.md
 
-    Goroutine ->> Validate: Check file exists
-    Validate ->> Validate: Check size >= 100 bytes
-    Validate -->> Goroutine: Valid / Invalid
-
-    alt Validation Success
-        Goroutine ->> Goroutine: Mark success
-    else Validation Fails (< 3 attempts)
-        Goroutine ->> Claude: Retry page
-    else Validation Fails (>= 3 attempts)
-        Goroutine ->> Output: Write error placeholder
-        Goroutine ->> Output: Log to _errors.log
+    loop For each page (parallel)
+        wikigen->>claude: claudeCall(pagePrompt, no system prompt)
+        claude->>fs: Read, Grep, Glob<br/>analyze codebase
+        fs-->>claude: source code
+        claude->>fs: use Write tool<br/>create Page.md
+        fs-->>wikigen: page file created
+        wikigen->>wikigen: verify file size
     end
 
-    Goroutine ->> Goroutine: Release semaphore slot
+    wikigen->>fs: write _errors.log<br/>with failures
 ```
 
-Sources: [main.go:524-615](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+## Configuration and Customization
 
-## System Prompt Usage Summary
+### Model Selection
 
-### Structure Determination Phase (Phase 1)
+The `--model` flag (main.go:118-120) allows selection of different Claude models:
 
-| Element | Value |
-|---------|-------|
-| **System Prompt** | `xmlSystemPrompt` (enforces XML format) |
-| **User Prompt** | `structurePrompt()` (analyzes codebase) |
-| **Tool Access** | All repositories via `--add-dir` |
-| **Expected Output** | Well-formed XML with `<wiki_structure>` root |
-| **Output Handling** | `cleanXMLResponse()` then `parsePages()` |
-
-### Per-Page Generation Phase (Phase 2)
-
-| Element | Value |
-|---------|-------|
-| **System Prompt** | (none - uses default) |
-| **User Prompt** | `pagePrompt()` (generates markdown for single page) |
-| **Tool Access** | All repositories via `--add-dir` |
-| **Expected Output** | Markdown file written directly to output directory |
-| **Output Handling** | File existence and size validation |
-
-Sources: [main.go:527, 592](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
-
-## Integration with Retry Logic
-
-Claude Code integration is tightly coupled with the retry mechanism. If a page generation fails (file not written or too small), the system automatically retries:
-
-```go
-maxRetries := 3
-for attempt := 1; attempt <= maxRetries; attempt++ {
-    if attempt > 1 {
-        progress.set(projectName, fmt.Sprintf("🔄 Retry %d/%d: %s",
-            attempt, maxRetries, page.Title))
-    }
-
-    // Remove previous failed file
-    os.Remove(filename)
-
-    // Re-invoke Claude Code with fresh session
-    _, err := claudeCall(claudePath, model, repoDirs, "",
-                         pagePrompt(*page, allPages, projectName, repos, language),
-                         wikiDir)
-
-    // Validate new file
-    written, readErr := os.ReadFile(filename)
-    if readErr == nil && len(written) > 100 {
-        page.Content = string(written)
-        success = true
-        break  // Success - exit retry loop
-    }
-}
-
-if !success {
-    // Failed after all retries
-    appendError(wikiDir, fmt.Sprintf("Page %d/%d: %s — failed after %d attempts",
-        idx+1, len(allPages), page.Title, maxRetries))
-}
+```bash
+wikigen -r owner/repo --model opus    # Use Claude Opus
+wikigen -r owner/repo --model sonnet  # Use Claude Sonnet
+wikigen -r owner/repo                 # Use default model
 ```
 
-Each retry creates a fresh Claude Code session with identical prompts, allowing transient failures to be overcome without losing progress.
+The model parameter is passed to Claude CLI and affects token limits, speed, and reasoning capability. Larger projects benefit from more capable models like Opus.
 
-Sources: [main.go:580-610](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+### Claude Binary Location
 
-## Language Support
+The `--claude` flag (main.go:913) specifies the path to the Claude CLI binary:
 
-Both prompts support multi-language output through the `language` parameter. The `languageName()` function maps language codes to full language names that are included in both the structure prompt and page prompt:
-
-```go
-func languageName(code string) string {
-    names := map[string]string{
-        "ja": "Japanese (日本語)",
-        "en": "English",
-        "zh": "Mandarin Chinese (中文)",
-        "zh-tw": "Traditional Chinese (繁體中文)",
-        "es": "Spanish (Español)",
-        "kr": "Korean (한국어)",
-        "vi": "Vietnamese (Tiếng Việt)",
-        "pt-br": "Brazilian Portuguese (Português Brasileiro)",
-        "fr": "Français (French)",
-        "ru": "Русский (Russian)",
-    }
-    if n, ok := names[code]; ok {
-        return n
-    }
-    return "English"
-}
+```bash
+wikigen -r owner/repo --claude /usr/local/bin/claude
 ```
 
-The language name is then included in both prompts:
+wikigen validates that the Claude binary exists and is executable before invocation (main.go:936-939).
 
-```go
-IMPORTANT: All content will be written in {language_name}.
-```
+## Output Expectations and File Creation
 
-This ensures that all generated documentation—both page titles and content—are in the requested language.
+### Explicit File Creation
 
-Sources: [main.go:364-376](https://github.com/tomohiro-owada/wikigen/blob/main/main.go), [main.go:183-273](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+The `pagePrompt` instructs Claude to use the Write tool to create markdown files. This is critical because:
 
-## Key Design Decisions
+1. **Wikigen does not parse Claude's stdout**: Page content is not captured as text
+2. **Claude must write files directly**: Using the Write tool with an absolute path
+3. **File verification is mandatory**: wikigen checks that the file exists after Claude completes
 
-| Decision | Rationale | Implementation |
-|----------|-----------|---|
-| **Two-prompt system** | Separation of concerns: structure determination vs. content generation | `structurePrompt()` returns XML; `pagePrompt()` returns markdown |
-| **XML system prompt** | Prevent markdown wrapping of structure response | Fixed `xmlSystemPrompt` constant applied only in Phase 1 |
-| **Tool use directives** | Control which repositories Claude Code can access | `--add-dir` for each repository directory |
-| **String-based XML parsing** | Reliability for well-defined format, no external dependencies | `parsePages()` and `extractTag()` functions |
-| **Retry with fresh sessions** | Overcome transient failures | Complete new `claudeCall()` on each retry |
-| **Validation by file size** | Detect incomplete or placeholder responses | Minimum 100 bytes for success, final validation at 200 bytes |
-| **Language parameter in prompts** | Support multi-language output | Language name injected into both prompts |
+This design (main.go:600-606) ensures atomic file creation and prevents partial or corrupted content.
+
+### File Structure
+
+Generated wiki files follow this structure:
+
+```markdown
+# Page Title
+
+[Introduction paragraph]
+
+## Section Heading
+
+[Content with diagrams, tables, code snippets]
+
+### Subsection
+
+[More content with source citations]
 
 ## Related Pages
 
-- [System Overview](System-Overview) — Introduction to wikigen and why it uses Claude Code instead of RAG/embedding approaches
-- [Architecture & Design](Architecture-and-Design) — Overall system architecture including the three-phase processing model and core data structures
-- [Wiki Generation Pipeline](Wiki-Generation-Pipeline) — Complete wiki generation process including structure determination, parallel page generation, and output assembly
-- [Configuration & Environment](Configuration-and-Environment) — Configuration system including language selection and model choice
-- [Error Handling & Retry Strategy](Error-Handling-and-Retry-Strategy) — Error handling mechanisms and automatic per-page retry logic
-- [Parallel Processing](Parallel-Processing) — Concurrency model using Go channels and semaphore-based control
-- [Development Setup & Testing](Development-Setup-and-Testing) — Development environment setup including Claude Code integration
+- [Other Page](Other-Page)
+```
+
+The filename is derived from the page title using `titleToFilename`, replacing spaces with hyphens.
+
+## Language Support Integration
+
+The `languageName` function (main.go:364-376) maps language codes to display names:
+
+```go
+"ja": "Japanese (日本語)",
+"en": "English",
+"zh": "Mandarin Chinese (中文)",
+"zh-tw": "Traditional Chinese (繁體中文)",
+"es": "Spanish (Español)",
+"kr": "Korean (한국어)",
+"vi": "Vietnamese (Tiếng Việt)",
+"pt-br": "Brazilian Portuguese (Português Brasileiro)",
+"fr": "Français (French)",
+"ru": "Русский (Russian)"
+```
+
+The selected language is embedded in both prompts (structurePrompt:199, pagePrompt:300), instructing Claude to write all content in that language.
+
+## Summary of Integration Points
+
+| Phase | Function | Claude Tool Access | System Prompt | Output Format |
+|-------|----------|-------------------|---|---|
+| Structure | structurePrompt | Read, Grep, Glob, Bash | xmlSystemPrompt | XML |
+| Content | pagePrompt | Read, Grep, Glob, Bash | None | Markdown files via Write |
+| Invocation | claudeCall | N/A | Conditional | stdout text |
+
+The integration ensures that wikigen leverages Claude's code understanding capabilities while maintaining deterministic output parsing and error handling.
+
+## Related Pages
+
+- [System Overview](System-Overview) — Project purpose and technology stack
+- [Architecture & Design](Architecture-Design) — Two-phase approach and workflow
+- [CLI Usage & Commands](CLI-Usage-Commands) — Command-line interface and options
+- [Code Structure & Components](Code-Structure-Components) — Main data types and functions
+- [Configuration & Environment Variables](Configuration-Environment) — Environment setup and flags
+- [Error Handling & Retry Mechanism](Error-Handling-Retry) — Auto-retry strategy and error logging
+- [Parallel Processing & Concurrency](Parallel-Processing-Concurrency) — Goroutine-based parallelism
+
+Sources: [main.go:116-143](https://github.com/tomohiro-owada/wikigen), [main.go:175-181](https://github.com/tomohiro-owada/wikigen), [main.go:183-272](https://github.com/tomohiro-owada/wikigen), [main.go:275-361](https://github.com/tomohiro-owada/wikigen), [main.go:380-449](https://github.com/tomohiro-owada/wikigen)

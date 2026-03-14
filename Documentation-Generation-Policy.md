@@ -1,212 +1,345 @@
 # Documentation Generation Policy
 
-wikigen's documentation generation philosophy prioritizes factual documentation grounded in code analysis over speculative content. This page explains the principles, categories, and reasoning behind what wikigen generates and what it deliberately omits.
+wikigen implements a two-tier classification system to generate documentation that is strictly grounded in source code without speculation. This policy ensures all generated wiki pages are factual, traceable, and maintainable.
 
-## Overview and Principles
+## Two-Tier Classification System
 
-wikigen generates documentation by analyzing actual source code evidence rather than relying on inference, guessing, or speculation. The underlying principle is that documentation should reflect what the code actually does, not what it might do or what developers intend it to do. This approach ensures that generated wiki pages remain accurate and maintainable as code evolves.
+wikigen classifies documentation into two categories based on the evidence available in the codebase. This classification determines what pages are generated and how they are written.
 
-The documentation framework is informed by [JIS X 0160](https://www.jisc.go.jp/) (equivalent to ISO/IEC 12207), which defines a comprehensive system for software documentation. However, wikigen applies a selective interpretation of this standard: only documentation categories with clear, demonstrable evidence in the codebase are generated. If a code artifact cannot be found to justify a page, that page is omitted entirely rather than created with speculative content.
+### Tier A: Factual Documentation (From Code)
 
-## Documentation Categories
+Tier A documentation is generated directly from code artifacts and includes only content that can be verified by examining source files. These categories are always documented when substantial evidence exists in the codebase.
 
-wikigen classifies documentation into two tiers based on confidence in code evidence:
+Tier A categories include:
 
-### A. Factual Documentation (Directly from Code)
+- **System Overview**: Project purpose, technology stack, directory structure, and project goals
+- **Architecture & Design**: Overall system design, component relationships, design patterns, and architectural decisions
+- **API Specification**: REST/GraphQL endpoints, request/response schemas, authentication methods, and rate limiting
+- **Data Models**: Database schema, entity relationships, migrations, ORM models, and ER diagrams
+- **Routing & Navigation**: URL structure, page routing, middleware chain, and request flow
+- **State Management**: Store design, state flow, reducer patterns, and data flow architecture
+- **Component Catalog**: UI components, atomic design structure, component props, events, and usage patterns
+- **Configuration & Environment**: Configuration files, environment variables, feature flags, and default values
+- **Build & Deployment**: Dockerfile configuration, CI/CD pipelines, build scripts, and infrastructure setup
+- **Testing Strategy**: Test structure, test utilities, test coverage approach, and testing patterns
+- **Authentication & Authorization**: Authentication flow, session management, RBAC patterns, and permission models
+- **Error Handling**: Error types, error boundaries, logging strategy, and error recovery patterns
+- **External Integrations**: Third-party APIs, SDK integration points, webhook handlers, and service dependencies
 
-This category encompasses documentation derived directly from code artifacts and structural analysis:
+### Tier B: High-Confidence Inference (From Code Patterns)
 
-- **System Overview**: Project purpose, tech stack, primary programming languages, directory structure (discoverable from repo structure)
-- **Architecture and Design**: Component relationships, design patterns, module dependencies (read from code structure and imports)
-- **API Specification**: REST/GraphQL endpoints, request/response schemas, HTTP methods, status codes (parsed from route definitions and handler code)
-- **Data Model**: Database schema, table relationships, column definitions, migrations, ORM models, ER diagrams (extracted from migration files, schema definitions, and ORM code)
-- **Routing and Navigation**: URL structure, page routing configuration, middleware chains (from routing code)
-- **State Management**: State store design, data flow patterns, reactive systems (from state management code)
-- **Component Catalog**: UI components, atomic design structure, props, events, interfaces (from component definitions)
-- **Configuration and Environment**: Configuration files, environment variables, feature flags, defaults (from config files and code)
-- **Build and Deployment**: Build scripts, Docker configurations, CI/CD pipelines, infrastructure-as-code (from Dockerfile, build files, GitHub Actions workflows)
-- **Testing Strategy**: Test structure, test utilities, testing frameworks, coverage approach (from test files and test configuration)
-- **Authentication and Authorization**: Authentication mechanisms, session management, RBAC, permission models, token handling (from auth middleware and implementation)
-- **Error Handling**: Error types, error boundaries, error recovery patterns, logging strategy (from error handling code)
-- **External Integrations**: Third-party API integrations, SDKs, webhook handlers, service dependencies (from integration code)
+Tier B documentation is generated from patterns observed in the code that indicate design decisions and behaviors. These categories are included when sufficient code evidence demonstrates the pattern across the codebase.
 
-### B. Inferred Documentation (From Code Patterns)
+Tier B categories include:
 
-This category includes documentation derived from analyzing code patterns with high confidence:
+- **Processing Flows**: Business logic flows derived from function call chains, control flow, and data transformation pipelines
+- **Security Design**: Security measures found in middleware, input validation, sanitization, and access control implementation
+- **Performance Considerations**: Caching strategies, lazy loading patterns, optimization techniques, and resource usage patterns found in code
 
-- **Processing Flows**: Key business logic flows derived from function call chains and data transformations (determined by tracing code execution paths)
-- **Security Design**: Security measures, validation patterns, sanitization approaches found in middleware, validation code, and authentication (identified by analyzing security-related code patterns)
-- **Performance Considerations**: Caching strategies, lazy loading, optimization patterns, resource management found in code (identified by analyzing performance-related patterns)
+## Documentation Rules
 
-### C. Documentation NOT Generated (Omitted Entirely)
+The following rules govern what documentation is created and how it is written. These rules enforce the non-speculative approach and ensure quality across all generated pages.
 
-The following categories are never generated, as they cannot be reliably derived from code:
+### Page Creation Rules
 
-- **Requirements and Business Context**: Product requirements, feature specifications, business justification (not typically present in code)
-- **Risk Assessment**: Security risks, compliance risks, operational risks (inherent speculation without requirements documentation)
-- **Service Level Agreements (SLA)**: Availability targets, performance targets, uptime commitments (business decision, not in code)
-- **Design Rationale**: Why certain architectural choices were made over alternatives (requires human explanation)
-- **Future Plans**: Planned features, roadmap items (not in current code)
-- **General Speculation**: Any content not directly supported by code evidence (explicitly prohibited)
+**Rule 1: Code Evidence Required**
+- Create pages ONLY for categories where substantial code evidence exists
+- Each page MUST map to actual files and functionality in the repositories
+- If a category has no corresponding code, do NOT create a page — omit it entirely
 
-## Application of Categories Based on Code Evidence
+**Rule 2: Scope and Granularity**
+- Prefer MORE pages with focused scope over FEWER pages with broad scope
+- Page count should be proportional to overall repository complexity
+- A small CLI tool requires 3–5 pages; a large multi-repository project may need 30+ pages
+- If a domain has many sub-components, create separate focused pages for each
 
-The process of determining which pages to generate follows a strict code-evidence requirement:
+**Rule 3: Content Standards**
+- Facts derived directly from code: ALWAYS include with source citations
+- High-confidence inferences from code patterns: INCLUDE
+- Pure speculation with no code evidence: NEVER include — omit entirely without mentioning the absence
+
+### Citation and Sourcing Rules
+
+**Rule 4: Mandatory Source Citations**
+- For EVERY significant claim, cite the source file and line numbers
+- Citation format: `Sources: [repo/filename.ext:lines]()`
+- Minimum of 5 different source files must be cited per page
+- Citations establish traceability and allow readers to verify claims
+
+**Rule 5: Code Snippets**
+- Include short, relevant code snippets directly from source files
+- Code snippets must be verbatim from the repository
+- Snippets should illustrate the claim being made
+
+### Writing Quality Rules
+
+**Rule 6: No Speculation**
+- Read the code FIRST before writing about it
+- Do NOT guess or assume behavior
+- Do NOT infer features or capabilities that are not explicitly present in code
+- If uncertain, examine the code more thoroughly or omit the claim
+
+**Rule 7: Formal Technical Language**
+- Use formal, neutral technical language
+- Write in standard professional English without dialects or slang
+- Avoid casual expressions, colloquialisms, or personality quirks
+- The documentation should read like an official technical manual
+
+**Rule 8: Comprehensive Diagrams**
+- Use Mermaid diagrams extensively
+- Every significant architectural concept should have a diagram
+- For multi-repository projects: show inter-service communication
+- Use flowchart TD (top-down), sequenceDiagram, classDiagram, and erDiagram formats as appropriate
+- Keep node labels to 3–4 words maximum for clarity
+
+## Enforcement Mechanisms
+
+wikigen enforces the two-tier classification and documentation policy through embedded system prompts that guide Claude during wiki generation.
 
 ### Structure Determination Phase
 
-During the [Wiki Generation Pipeline](Wiki-Generation-Pipeline) structure determination phase, Claude Code analyzes the repository and creates a wiki structure based on:
-
-1. **File presence verification**: Category A pages are only created if the corresponding code artifacts exist (e.g., an API Specification page requires route definitions or endpoint handlers)
-2. **Pattern matching**: Category B pages are only created if code patterns clearly indicate the documented behavior (e.g., a Processing Flows page requires function call chains to trace)
-3. **Complexity heuristics**: Page creation considers repository complexity to ensure proportionality (a tiny CLI tool might need 3-5 pages; a large multi-repo project might need 30+)
-
-### Inclusion and Exclusion Rules
-
-According to the structure determination prompt in the codebase:
-
-> "Create pages ONLY for categories where substantial code evidence exists. Each page MUST map to actual files in the repositories. If a category has no corresponding code, do NOT create a page — simply omit it."
-
-**Source:** [main.go:233-235](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
-
-This rule prevents page proliferation and ensures the wiki accurately reflects the actual codebase without filler content.
-
-### Multi-Repository Projects
-
-For projects with multiple repositories, documentation extends beyond single-repo categories:
-
-- **Cross-repository documentation**: Pages that show how multiple services interact (e.g., frontend-to-backend API flows)
-- **Architecture spanning all repos**: High-level architecture pages that explain the complete system across all repositories
-- **Service interaction patterns**: How different repositories depend on each other's APIs or data structures
-
-Individual repository details are still documented in focused, repository-specific pages.
-
-## Quality Rules for Generated Content
-
-All generated pages are subject to strict quality rules:
-
-### Facts from Code
-
-Any factual claim about the codebase must be accompanied by a source citation. The citation format is:
+When determining the wiki structure, Claude is given explicit instructions via the `structurePrompt`:
 
 ```
-Sources: [repo/filename.ext:line-range]()
+Analyze the repositories and create pages from the following categories AS APPLICABLE:
+
+[Tier A and Tier B categories listed]
+
+Create pages ONLY for categories where substantial code evidence exists.
+Each page MUST map to actual files in the repositories.
+If a category has no corresponding code, do NOT create a page — simply omit it.
 ```
 
-The codebase requires that each significant claim cites at least 5 different source files to ensure documentation is grounded in multiple pieces of evidence rather than a single coincidental code pattern.
+This phase uses the XML system prompt to ensure clean XML output without markdown wrapping. Sources: [tomohiro-owada_wikigen/main.go:175-181](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L175-L181)
 
-**Source:** [main.go:332-335](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+### Page Generation Phase
 
-### High-Confidence Inferences
+When generating individual pages, Claude is guided by the `pagePrompt` which includes:
 
-Inferences are allowed when derived from clear code patterns:
+- Instructions to "read actual source files before writing"
+- Explicit directive: "Do NOT guess or speculate — read the code first, then document what you find"
+- Requirement for source citations with file names and line numbers
+- Minimum of 5 different source files must be cited
+- Mermaid diagram usage guidelines
+- Quality assurance rules about what to include and exclude
 
-- Processing flows traced through function call chains are included (high confidence)
-- Security patterns found in middleware and validation code are included (high confidence)
-- Performance optimizations visible in code structures are included (high confidence)
+Sources: [tomohiro-owada_wikigen/main.go:286-361](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L286-L361)
 
-All inferences must still be supported by code evidence shown through citations.
+### Input Validation
 
-### Pure Speculation Prohibition
+All repository inputs are validated to prevent misuse and ensure only legitimate repositories are processed. Invalid characters and path traversal attempts are rejected:
 
-The prompts explicitly forbid speculative content:
+```go
+var validRepoPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
 
-> "Pure speculation with no code evidence: NEVER include — omit entirely without mentioning the absence"
+func validateRepo(repo string) error {
+    if !validRepoPattern.MatchString(repo) {
+        return fmt.Errorf("invalid repo format: %q (expected owner/repo)", repo)
+    }
+    if strings.Contains(repo, "..") {
+        return fmt.Errorf("path traversal detected in repo: %q", repo)
+    }
+    if strings.ContainsAny(repo, ";&|`$(){}[]!~") {
+        return fmt.Errorf("invalid characters in repo: %q", repo)
+    }
+    return nil
+}
+```
 
-**Source:** [main.go:243](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+Sources: [tomohiro-owada_wikigen/main.go:79-92](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L79-L92)
 
-This rule means that if documentation cannot be supported by code evidence, the topic is simply not covered in the wiki. No placeholder text, no "this information could not be determined" statements, and no speculation fills the gaps. An omitted topic is far preferable to an inaccurate one.
+## Quality Assurance & Validation
 
-### Writing Style Requirements
+The documentation generation process includes multiple quality checks to ensure adherence to the policy.
 
-Generated documentation follows strict style guidelines:
+### Page Generation with Retries
 
-- **Formal, neutral technical language**: No dialects, slang, or personality-driven speech patterns
-- **Standard professional English** (or specified output language)
-- **No casual expressions or colloquialisms**
-- **Official technical manual tone**
+Each page is generated with automatic retry logic. If a page generation fails or produces insufficient content, it is retried up to 3 times before being marked as failed:
 
-This ensures documentation remains consistent and professional across all pages.
+```go
+maxRetries := 3
+var success bool
 
-**Source:** [main.go:356-360](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+for attempt := 1; attempt <= maxRetries; attempt++ {
+    _, err := claudeCall(claudePath, model, repoDirs, "",
+                        pagePrompt(*page, allPages, projectName, repos, language), wikiDir)
+    if err != nil {
+        continue
+    }
 
-## Relationship to JIS X 0160
+    written, readErr := os.ReadFile(filename)
+    if readErr == nil && len(written) > 100 {
+        page.Content = string(written)
+        success = true
+        break
+    }
+}
+```
 
-wikigen's classification relates to JIS X 0160 (ISO/IEC 12207) as follows:
+Minimum file size of 100 bytes is required for successful page generation. Sources: [tomohiro-owada_wikigen/main.go:582-607](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L582-L607)
 
-| JIS X 0160 Category | wikigen Approach | Rationale |
-|---|---|---|
-| Technical requirements | Partial (where code shows implementation) | Code reflects actual implementation, not requirements |
-| Design documentation | Full (Category A) | Architecture and design are discoverable from code |
-| Implementation documentation | Full (Category A+B) | Source code itself is implementation documentation |
-| Verification and validation plans | Omitted | Testing plans are speculative; test code structure is documented |
-| Installation procedures | Partial (where code shows setup) | Build/deployment scripts are documented; installation decisions are not |
-| Operation procedures | Omitted | Operational decisions are external to code |
-| Maintenance procedures | Omitted | Maintenance approach is external to code |
+### Error Logging
 
-wikigen takes a "code-centric" interpretation of JIS X 0160, acknowledging that comprehensive software documentation extends beyond what code can reveal. However, for the portions that are code-discoverable, wikigen provides thorough, citation-backed documentation.
+Failed pages are logged to `_errors.log` with timestamps and context:
 
-## Documentation Completeness vs. Accuracy Trade-off
+```go
+func appendError(dir, msg string) {
+    errFile := filepath.Join(dir, "_errors.log")
+    f, err := os.OpenFile(errFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+    if err != nil {
+        return
+    }
+    defer f.Close()
+    fmt.Fprintf(f, "[%s] %s\n", time.Now().Format("15:04:05"), msg)
+}
+```
 
-wikigen prioritizes **accuracy** over **completeness**. This is a deliberate design choice:
+This allows users to review which pages failed and why. Sources: [tomohiro-owada_wikigen/main.go:462-470](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L462-L470)
 
-- **Complete but inaccurate documentation** (common in manually-written docs that drift from code) creates a false sense of understanding
-- **Incomplete but accurate documentation** (wikigen's approach) helps readers understand what is documented with confidence and what gaps exist
+### Dry-Run Mode
 
-When a topic cannot be reliably documented from code, omitting it is the correct choice. Readers of wikigen-generated documentation can trust that what is documented is grounded in actual source code.
+Before committing to full page generation, users can run in dry-run mode (`-dry-run` flag) to preview the wiki structure:
 
-## Implementation Details
+```go
+if dryRun {
+    result.Status = "dry-run"
+    fmt.Fprintf(os.Stderr, "\n[%s] Dry run: %d pages planned in %s/\n",
+                projectName, len(allPages), wikiDir)
+    progress.done(projectName)
+    return result, nil
+}
+```
 
-### Structure Determination Prompting
+This allows users to verify that the correct documentation categories are identified before generating page content. Sources: [tomohiro-owada_wikigen/main.go:558-563](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L558-L563)
 
-The structure determination phase uses the categorization framework described above. Claude Code is instructed to:
+## Multi-Repository Documentation
 
-1. Examine the codebase thoroughly using Read, Grep, Glob, and Bash tools
-2. Create pages for categories where substantial code evidence exists
-3. Skip categories entirely if no code evidence is found
-4. Size the wiki appropriately to repository complexity
+When multiple repositories form a single project, wikigen applies special rules for cross-repository documentation.
 
-**Source:** [main.go:183-273](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+### Multi-Repository Rules
 
-### Page Generation Prompting
+**Rule 9: Cross-Repository Pages**
+- When multiple repositories form one project, create cross-repository documentation
+- Show how repositories interact with each other (e.g., frontend calls backend API)
+- Create architecture pages that span all repositories
+- Individual repository details should still get their own focused pages
+- Clearly indicate which repository each page primarily covers
 
-Each page generation prompt includes:
+The structurePrompt explicitly addresses this:
 
-- The page title and description
-- A list of all other pages in the wiki (for cross-referencing)
-- Explicit requirements to cite sources from the code
-- The prohibition on speculation
-- Style requirements
+```
+## Rules for Multi-Repository Projects
+- When multiple repositories form one project, create CROSS-REPOSITORY documentation
+- Show how repositories interact with each other
+- Create architecture pages that span all repositories
+- Individual repository details should still get their own focused pages
+- Clearly indicate which repository each page primarily covers
+```
 
-**Source:** [main.go:275-362](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+Sources: [tomohiro-owada_wikigen/main.go:225-230](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L225-L230)
 
-### No Filler or Placeholders
+### Repository Grouping
 
-If a page category has no code evidence, it is not created. The output never includes:
+The `repos.txt` file supports a project grouping syntax to indicate which repositories belong together:
 
-- "This topic could not be determined"
-- "No documentation available"
-- Placeholder sections reserved for future documentation
-- Speculative content offered as a gap-filler
+```
+# Standalone wiki (one wiki per repo)
+owner/repo1
+owner/repo2
 
-Either the documentation is grounded in code, or the page does not exist.
+# Multi-repo wiki (multiple repos merged into one wiki)
+myproject:owner/frontend-repo
+myproject:owner/backend-repo
+myproject:owner/shared-repo
+```
 
-## Input Validation and Security
+Repositories sharing a project prefix are grouped into a single wiki with cross-repository documentation. Sources: [tomohiro-owada_wikigen/main.go:674-689](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L674-L689)
 
-While not strictly a documentation policy, wikigen's input validation ensures that only legitimate repositories are processed, preventing documentation generation from potentially malicious sources:
+## Documentation Generation Workflow
 
-- Repository URLs must match `owner/repo` format
-- Path traversal attempts (`..`) are rejected
-- Shell injection characters (`;`, `&`, `|`, etc.) are rejected
+The wiki generation process follows a structured two-phase workflow to implement the documentation policy.
 
-**Source:** [main.go:79-92](https://github.com/tomohiro-owada/wikigen/blob/main/main.go)
+### Phase 1: Structure Determination
 
-This prevents malicious repository specifications from being documented and ensures the system processes only legitimate code.
+1. Repository code is cloned (or provided via `-local` flag)
+2. Claude analyzes the codebase using Read, Grep, Glob, and Bash tools
+3. Claude determines which documentation categories apply based on code evidence
+4. An XML structure describing all planned pages is generated
+5. Pages are validated and cross-linking relationships are established
+
+Sources: [tomohiro-owada_wikigen/main.go:474-548](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L474-L548)
+
+### Phase 2: Content Generation
+
+1. For each determined page, Claude is given:
+   - The page title and description
+   - A list of all other pages for cross-linking
+   - Access to the repository code via tools
+2. Claude writes the page content directly to the output file
+3. Each page is validated for minimum quality (100+ bytes)
+4. Failed pages are retried up to 3 times
+5. All results are logged and tracked
+
+Sources: [tomohiro-owada_wikigen/main.go:565-617](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L565-L617)
+
+## Policy Compliance Checklist
+
+When reviewing generated documentation, verify compliance with the policy:
+
+**Tier A Content**
+- [ ] All Tier A pages are based on actual code artifacts
+- [ ] Page scope matches available code evidence
+- [ ] No inferred or speculated features are included
+
+**Citations**
+- [ ] At least 5 different source files are cited
+- [ ] Each significant claim has a source citation
+- [ ] Source file paths and line numbers are accurate
+
+**Code Snippets**
+- [ ] Code snippets are verbatim from source files
+- [ ] Snippets are short and relevant to claims
+- [ ] Snippets support the documented behavior
+
+**Writing Quality**
+- [ ] Language is formal and professional
+- [ ] No casual expressions or personality quirks are present
+- [ ] Documentation reads like a technical manual
+
+**Diagrams**
+- [ ] Significant concepts have Mermaid diagrams
+- [ ] Diagrams use appropriate formats (TD, sequenceDiagram, etc.)
+- [ ] Node labels are concise (3–4 words maximum)
+
+**Multi-Repository Aspects**
+- [ ] Cross-repository pages show inter-service communication
+- [ ] Individual repository pages focus appropriately
+- [ ] Repository affiliation is clearly indicated
+
+## Language Support
+
+The documentation generation policy is language-agnostic. wikigen supports generating documentation in multiple languages via the `-lang` flag. The policy rules apply equally regardless of output language:
+
+- English (en)
+- Japanese (ja)
+- Mandarin Chinese (zh)
+- Traditional Chinese (zh-tw)
+- Spanish (es)
+- Korean (kr)
+- Vietnamese (vi)
+- Brazilian Portuguese (pt-br)
+- French (fr)
+- Russian (ru)
+
+The language choice does not affect the documentation policy or citation requirements — only the output language changes. Sources: [tomohiro-owada_wikigen/main.go:364-376](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L364-L376)
 
 ## Related Pages
 
-- [System Overview](System-Overview) — Explains wikigen's core purpose and how it replaces traditional RAG/embedding approaches with direct code analysis
-- [Wiki Generation Pipeline and Claude Integration](Wiki-Generation-Pipeline) — Details the two-stage prompt system and how the documentation policy is enforced through prompting
-- [Repository Analysis Process](Repository-Analysis-Process) — Explains how wikigen analyzes repositories to determine documentation structure
-- [Architecture and Design](Architecture-and-Design) — Describes wikigen's internal architecture and component relationships
-- [Configuration and Environment Variables](Configuration-Guide) — Details configuration options that influence documentation generation
+- [System Overview](System-Overview) — Project purpose, technology stack, and comparison with RAG-based alternatives
+- [Architecture & Design](Architecture-Design) — High-level architecture, two-phase workflow, and design decisions
+- [Claude Code Integration](Claude-Code-Integration) — How wikigen invokes Claude CLI with system prompts and tool access
+- [Code Structure & Components](Code-Structure-Components) — Main data types, key functions, and module organization
+- [Input Validation & Security](Input-Validation-Security) — Repository validation, path traversal prevention, and threat model
+- [Dry-Run Mode & Structure Preview](Dry-Run-Mode-Structure-Preview) — Structure preview without content generation
+- [Error Handling & Retry Mechanism](Error-Handling-Retry) — Auto-retry strategy, error logging, and recovery
+- [Multi-Repository Wiki Generation](Multi-Repository-Wiki-Generation) — Cross-repository documentation and grouping

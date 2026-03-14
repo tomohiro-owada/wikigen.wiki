@@ -1,29 +1,42 @@
 # GitHub-Actions-Integration
 
-wikigenは、GitHub Actionsとのネイティブ統合により、ソースコードの変更を検知して自動的にGitHub Wikiを再生成する機能を提供する。本ページでは、`wiki.yml`ワークフローの構成・動作・セットアップ手順、OAuthトークン管理、そして長期運用パターンについて詳述する。GitHub Actions以外のwikigenアーキテクチャ全体については[System Overview](System-Overview)を、CLIオプションの詳細については[CLI Interface & Flags](CLI-Interface-and-Flags)を参照のこと。
+wikigenは、GitHub Actionsと統合することで、ソースコードの変更を検知して自動的にWikiを再生成する継続的ドキュメント更新パイプラインを実現する。本ページでは、`wiki.yml`ワークフローの詳細な設定方法、OAuthトークン管理、APIキーの代替手段、多言語・モデルオプションについて解説する。関連するシステム全体の概要は[System Overview](System-Overview)を、CLIの詳細オプションは[CLI Usage & Commands](CLI-Usage-Commands)を参照のこと。
 
-## ワークフロー概要
+## ワークフローの概要
 
-wikigenリポジトリには以下の4つのGitHub Actionsワークフローが含まれる。
+GitHub Actionsによる自動Wiki生成は、mainブランチへのプッシュ時にソースファイルの変更を検知し、wikigenをビルドしてClaude CLIを使用してWikiを生成し、生成されたMarkdownファイルをGitHub Wikiリポジトリ（`.wiki.git`）にプッシュするという一連のパイプラインで構成される。
 
-| ワークフローファイル | ワークフロー名 | 主な役割 |
-|---|---|---|
-| `wiki.yml` | Generate Wiki | Wikiの自動生成・プッシュ |
-| `claude.yml` | Claude Code | Issueおよびコメント経由のClaudeアシスタント |
-| `claude-code-review.yml` | Claude Code Review | PRの自動コードレビュー |
-| `release.yml` | Release | マルチプラットフォームバイナリのリリース |
+```mermaid
+flowchart TD
+    A[mainブランチへのプッシュ] --> B{パス条件を満たすか}
+    B -- はい --> C[Checkout リポジトリ]
+    B -- いいえ --> Z[スキップ]
+    C --> D[Go 1.22 セットアップ]
+    D --> E[wikigen ビルド]
+    E --> F[Node.js 20 セットアップ]
+    F --> G[Claude CLI インストール]
+    G --> H[Wiki 生成実行]
+    H --> I{失敗ページあり}
+    I -- あり --> J[失敗ページをリトライ]
+    I -- なし --> K[wiki.git にプッシュ]
+    J --> K
+    K --> L[完了]
+```
 
-本ページでは主として`wiki.yml`を中心に解説する。
+## wiki.yml ワークフローの詳細
 
-Sources: [.github/workflows/wiki.yml:1-68]()
+### トリガー設定
 
----
+`wiki.yml`は以下の2つのイベントでトリガーされる。
 
-## wiki.yml ワークフロー
+| トリガー | 説明 |
+|---------|------|
+| `workflow_dispatch` | GitHub ActionsのUIから手動実行 |
+| `push` (branches: main, paths: *.go, go.mod, go.sum) | mainブランチへのGoソースファイル変更時 |
 
-### トリガー条件
+`paths`フィルターにより、ドキュメントファイルのみの変更では不必要なWiki再生成が発生しない。自プロジェクトに適用する場合は、`paths`の対象ファイルパターンをプロジェクトの言語・構造に合わせて変更する必要がある。
 
-`wiki.yml`は以下のイベントで起動する。
+Sources: [.github/workflows/wiki.yml:1-10]()
 
 ```yaml
 on:
@@ -36,117 +49,76 @@ on:
       - 'go.sum'
 ```
 
-- **`push` (mainブランチ)**: ルートディレクトリの`.go`ファイル、`go.mod`、または`go.sum`が変更された場合のみ実行される。無関係なファイル変更によるWiki再生成を防止するフィルタリングが行われている。
-- **`workflow_dispatch`**: Actionsタブから手動でトリガー可能。
-
-Sources: [.github/workflows/wiki.yml:3-10]()
-
-### パーミッション設定
+### 必要なパーミッション
 
 ```yaml
 permissions:
   contents: write
 ```
 
-`contents: write`権限を付与することで、ワークフローがWikiリポジトリ（`.wiki.git`）へのプッシュを行える。
+`contents: write`パーミッションは、wiki.gitリポジトリへのプッシュ操作に必要である。GitHub Actionsの組み込みシークレット`GITHUB_TOKEN`はこのパーミッションのスコープ内で動作する。
 
-Sources: [.github/workflows/wiki.yml:12-13]()
-
----
-
-## ジョブ実行フロー
-
-`wiki`ジョブは`ubuntu-latest`上で実行され、タイムアウトは60分に設定されている。
-
-```mermaid
-flowchart TD
-    A[トリガー発火] --> B[actions/checkout@v4]
-    B --> C[actions/setup-go@v5\nGo 1.22]
-    C --> D[go build -o wikigen .]
-    D --> E[actions/setup-node@v4\nNode.js 20]
-    E --> F[npm install -g\n@anthropic-ai/claude-code]
-    F --> G[wikigen 実行\nWiki生成]
-    G --> H[失敗ページ\nリトライ]
-    H --> I[wiki-repo へ\nclone]
-    I --> J{変更あり?}
-    J -- Yes --> K[git commit & push]
-    J -- No --> L[スキップ]
-```
-
-Sources: [.github/workflows/wiki.yml:15-67]()
+Sources: [.github/workflows/wiki.yml:13-14]()
 
 ### ステップ詳細
 
-#### 1. ソースコードのチェックアウト
+```mermaid
+sequenceDiagram
+    participant GH as GitHub Actions
+    participant GO as Go ビルド
+    participant NODE as Node.js
+    participant CLI as Claude CLI
+    participant WG as wikigen
+    participant WIKI as wiki.git
 
-```yaml
-- uses: actions/checkout@v4
+    GH->>GO: actions/setup-go@v5 (1.22)
+    GO->>WG: go build -o wikigen .
+    GH->>NODE: actions/setup-node@v4 (20)
+    NODE->>CLI: npm install -g @anthropic-ai/claude-code
+    GH->>WG: ./wikigen -lang en -pp 3 -model haiku -token $GITHUB_TOKEN owner/repo
+    WG->>CLI: claude -p --add-dir でコード解析
+    CLI-->>WG: Markdownページ生成
+    WG-->>GH: wiki-output/ に保存
+    GH->>WG: ./wikigen -retry (失敗ページ再試行)
+    GH->>WIKI: git clone + cp + git push
 ```
 
-リポジトリのソースコードをランナーにチェックアウトする。後続の`go build`ステップで使用される。
+#### ステップ一覧
 
-#### 2. Go環境のセットアップ
+| ステップ | アクション/コマンド | 説明 |
+|---------|-------------------|------|
+| Checkout | `actions/checkout@v4` | ソースコードを取得 |
+| Go セットアップ | `actions/setup-go@v5` (1.22) | Goビルド環境を準備 |
+| wikigen ビルド | `go build -o wikigen .` | wikigenバイナリを生成 |
+| Node.js セットアップ | `actions/setup-node@v4` (20) | npm環境を準備 |
+| Claude CLI インストール | `npm install -g @anthropic-ai/claude-code` | Claude CLIをグローバルインストール |
+| Wiki 生成 | `./wikigen -lang en -pp 3 -model haiku -token ...` | Wikiコンテンツを生成 |
+| リトライ | `./wikigen -retry` | 失敗したページを再試行 |
+| プッシュ | `git clone` + `git push` | wiki.gitに成果物をプッシュ |
 
-```yaml
-- uses: actions/setup-go@v5
-  with:
-    go-version: '1.22'
-```
+Sources: [.github/workflows/wiki.yml:15-70]()
 
-Go 1.22をセットアップする。wikigenはGo 1.22+が必要。
-
-Sources: [.github/workflows/wiki.yml:22-25]()
-
-#### 3. wikigenバイナリのビルド
-
-```yaml
-- name: Build wikigen
-  run: go build -o wikigen .
-```
-
-チェックアウトしたソースから`wikigen`バイナリをその場でビルドする。外部バイナリの取得や事前ビルドアーティファクトに依存しないため、常に最新のコードが使用される。
-
-Sources: [.github/workflows/wiki.yml:26-27]()
-
-#### 4. Node.jsおよびClaude CLIのインストール
-
-```yaml
-- name: Setup Node.js
-  uses: actions/setup-node@v4
-  with:
-    node-version: '20'
-
-- name: Install Claude CLI
-  run: npm install -g @anthropic-ai/claude-code
-```
-
-wikigenは内部でClaude CLIの`claude -p`コマンドを呼び出すため、Node.js 20とClaude CLIパッケージ（`@anthropic-ai/claude-code`）のインストールが必要。
-
-Sources: [.github/workflows/wiki.yml:29-35]()
-
-#### 5. Wiki生成の実行
+### Wiki 生成ステップの設定例
 
 ```yaml
 - name: Generate wiki
   env:
     CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-  run: ./wikigen -lang en -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" tomohiro-owada/wikigen
+  run: ./wikigen -lang en -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" owner/repo
 ```
 
-wikigenを以下のオプションで実行する。
+このステップでは以下のフラグを使用している。
 
-| オプション | 値 | 説明 |
-|---|---|---|
-| `-lang en` | `en` | 英語でWikiを生成 |
-| `-pp 3` | `3` | ページ並列生成数（1リポジトリあたり3並列） |
-| `-model haiku` | `haiku` | claude-haiku モデルを使用 |
-| `-token` | `GITHUB_TOKEN` | リポジトリcloneに使用するPAT |
+| フラグ | 値 | 説明 |
+|-------|-----|------|
+| `-lang` | `en` | 出力言語（英語）。`ja`で日本語 |
+| `-pp` | `3` | 1リポジトリあたりの並列ページ生成数 |
+| `-model` | `haiku` | 使用するClaudeモデル |
+| `-token` | `${{ secrets.GITHUB_TOKEN }}` | GitHubリポジトリアクセス用のPAT |
 
-`CLAUDE_CODE_OAUTH_TOKEN`はシークレットから環境変数として渡される。wikigenはこの環境変数をClaude CLIの認証に使用する。
+Sources: [README.md:258-262]()
 
-Sources: [.github/workflows/wiki.yml:37-40]()
-
-#### 6. 失敗ページのリトライ
+### 失敗ページのリトライ
 
 ```yaml
 - name: Retry failed pages
@@ -156,11 +128,11 @@ Sources: [.github/workflows/wiki.yml:37-40]()
   run: ./wikigen -retry
 ```
 
-`if: always()`条件により、直前の生成ステップが失敗しても必ず実行される。`-retry`フラグは`wiki-output/`ディレクトリ内の`_errors.log`を参照し、失敗したページのみを再生成する。詳細は[Error Handling & Retry Strategy](Error-Handling-and-Retry-Strategy)を参照。
+`if: always()`条件により、メインの生成ステップが失敗した場合でもリトライステップは実行される。`-retry`フラグはWiki全体を再生成せず、`_errors.log`に記録された失敗ページのみを再試行する。詳細は[Error Handling & Retry Mechanism](Error-Handling-Retry)を参照。
 
-Sources: [.github/workflows/wiki.yml:42-46]()
+Sources: [.github/workflows/wiki.yml:40-46]()
 
-#### 7. Wikiリポジトリへのプッシュ
+### wiki.gitへのプッシュ
 
 ```yaml
 - name: Push to wiki
@@ -185,81 +157,142 @@ Sources: [.github/workflows/wiki.yml:42-46]()
     fi
 ```
 
-このステップでは以下の処理を行う。
+プッシュステップでは以下の処理が行われる。
 
-1. `GITHUB_TOKEN`を用いてWikiリポジトリ（`.wiki.git`）をclone
-2. Wikiが未初期化の場合は警告を出して`exit 0`（ワークフロー成功として終了）
-3. 生成済みファイルを`wiki-repo/`にコピー
-4. `github-actions[bot]`ユーザーとしてコミット設定
-5. 差分がある場合のみ`Update wiki (YYYY-MM-DD)`形式でコミット・プッシュ
+1. `https://x-access-token:${GITHUB_TOKEN}@...`形式でwiki.gitをクローン
+2. Wikiが未初期化の場合は警告を表示してexit 0（ワークフロー失敗を回避）
+3. 生成されたMarkdownファイルをwiki-repoにコピー
+4. 変更がある場合のみコミット・プッシュ（差分がない場合はスキップ）
 
-Sources: [.github/workflows/wiki.yml:48-67]()
+Sources: [.github/workflows/wiki.yml:48-68]()
 
----
-
-## OAuthトークン管理
-
-### トークンの役割
-
-`CLAUDE_CODE_OAUTH_TOKEN`はClaude CLIの認証に使用される。wikigenはClaude CLIを呼び出してWikiページを生成するため、このトークンが必須。
+## セットアップ手順
 
 ```mermaid
-sequenceDiagram
-    participant GH as GitHub Actions
-    participant WG as wikigen バイナリ
-    participant CLI as claude CLI
-    participant API as Claude API
-
-    GH->>WG: CLAUDE_CODE_OAUTH_TOKEN 環境変数で起動
-    WG->>CLI: claude -p (プロンプト送信)
-    CLI->>API: OAuthトークンで認証・リクエスト
-    API-->>CLI: Wikiコンテンツ生成結果
-    CLI-->>WG: 生成されたMarkdownファイル
-    WG-->>GH: wiki-output/ に保存
+flowchart TD
+    A[リポジトリのWikiを有効化] --> B[初期Wikiページを作成]
+    B --> C[OAuthトークンを生成]
+    C --> D[GitHubシークレットに追加]
+    D --> E[wiki.ymlを配置]
+    E --> F[mainにプッシュして動作確認]
 ```
 
-### トークンの取得方法
+### 1. Wiki の有効化
+
+GitHubリポジトリの **Settings → Features → Wiki** でWikiを有効にする。
+
+### 2. 初期ページの作成
+
+WikiタブからGUI経由で最初のページを作成する。この操作により`.wiki.git`リポジトリが初期化される。初期化前にwikigenからプッシュを試みると、クローンが失敗してワークフローが中断する。
+
+Sources: [README.md:214-215]()
+
+### 3. OAuthトークンの生成
 
 ```bash
 claude setup-token
 ```
 
-上記コマンドを実行することでOAuthトークンが生成される。生成したトークンはリポジトリのSecretsに`CLAUDE_CODE_OAUTH_TOKEN`という名前で登録する。
+このコマンドでClaude CodeのOAuthトークンを生成する。
 
-**設定手順**: Settings → Secrets and variables → Actions → New repository secret
+### 4. GitHubシークレットへの登録
 
-Sources: [README.md:216-220]()
+**Settings → Secrets and variables → Actions → New repository secret** で以下のシークレットを登録する。
 
-### トークンの有効期限と更新
+| シークレット名 | 値 | 用途 |
+|--------------|-----|------|
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude setup-token`で生成したトークン | Claude CLI認証 |
 
-| 項目 | 詳細 |
-|---|---|
-| 有効期限 | 約1年 |
-| 更新方法 | `claude setup-token` を再実行し、Secretsを更新 |
-| 代替手段 | `ANTHROPIC_API_KEY`（APIビリング適用） |
+`GITHUB_TOKEN`はGitHub Actionsが自動的に提供するため、手動登録は不要である。
 
-> **注意**: OAuthトークンは約1年で期限切れとなる。期限切れ後は`claude setup-token`コマンドを再実行し、GitHub SecretsのトークンをUpdate secret操作で更新する必要がある。安定した長期運用が求められる場合は`ANTHROPIC_API_KEY`の使用を検討すること（API利用料金が発生する）。
+### 5. ワークフローファイルの配置
 
-Sources: [README.md:278]()
+`.github/workflows/wiki.yml`をリポジトリに追加し、`owner/repo`の部分を実際のリポジトリ名に変更する。
 
----
+Sources: [README.md:208-276]()
 
-## セットアップ手順
-
-新しいリポジトリにWiki自動生成を設定する場合の手順を示す。
+## OAuthトークンの管理
 
 ```mermaid
 flowchart TD
-    A[開始] --> B[Settings → Features → Wiki を有効化]
-    B --> C[Wiki タブから初期ページを手動作成\n.wiki.git を初期化]
-    C --> D[claude setup-token でOAuthトークン生成]
-    D --> E[Settings → Secrets → Actions に\nCLAUDE_CODE_OAUTH_TOKEN を追加]
-    E --> F[.github/workflows/wiki.yml を作成]
-    F --> G[ソースファイルを push または\nActions タブから手動実行]
-    G --> H[Wiki自動生成・更新 完了]
+    A[CLAUDE_CODE_OAUTH_TOKEN] --> B{有効期限内か}
+    B -- はい --> C[Claude CLI 認証成功]
+    B -- いいえ --> D[認証エラー]
+    D --> E[claude setup-token で再生成]
+    E --> F[GitHubシークレットを更新]
+    F --> C
+    G[ANTHROPIC_API_KEY] --> H[API課金方式で認証]
+    H --> C
 ```
 
-### wiki.yml テンプレート
+### トークンの有効期限
+
+OAuthトークンは約1年で失効する。失効後はワークフローが認証エラーで失敗する。
+
+> **注意**: OAuthトークンは約1年で有効期限が切れる。`claude setup-token`で再生成し、GitHubシークレット`CLAUDE_CODE_OAUTH_TOKEN`を更新すること。長期的に安定した運用には`ANTHROPIC_API_KEY`の使用を推奨する（API課金が適用される）。
+
+Sources: [README.md:278]()
+
+### APIキーを代替として使用する
+
+`ANTHROPIC_API_KEY`を使用する場合、ワークフローのenv設定を以下のように変更する。
+
+```yaml
+- name: Generate wiki
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+  run: ./wikigen -lang en -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" owner/repo
+```
+
+| 認証方式 | シークレット名 | 有効期限 | 課金 |
+|---------|--------------|---------|------|
+| OAuthトークン | `CLAUDE_CODE_OAUTH_TOKEN` | 約1年 | Claude Proサブスクリプション |
+| APIキー | `ANTHROPIC_API_KEY` | 無期限（手動ローテーション推奨） | APIトークン使用量に応じた従量課金 |
+
+Sources: [README.md:278]()
+
+## 多言語・モデルオプション
+
+### 言語オプション
+
+`-lang`フラグでWikiの出力言語を指定できる。デフォルトは日本語（`ja`）。
+
+```yaml
+run: ./wikigen -lang ja -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" owner/repo
+```
+
+サポートされている言語コードは[Language Support & Localization](Language-Support-Localization)を参照。
+
+| 言語コード | 言語 |
+|-----------|------|
+| `ja` | 日本語（デフォルト） |
+| `en` | 英語 |
+| `zh` | 簡体字中国語 |
+| `zh-tw` | 繁体字中国語 |
+| `es` | スペイン語 |
+| `kr` | 韓国語 |
+| `vi` | ベトナム語 |
+| `pt-br` | ブラジルポルトガル語 |
+| `fr` | フランス語 |
+| `ru` | ロシア語 |
+
+### モデルオプション
+
+`-model`フラグでClaude AIモデルを指定できる。
+
+| モデル | 特徴 | 用途 |
+|-------|------|------|
+| `haiku` | 高速・低コスト | 大規模リポジトリ・頻繁な更新 |
+| `sonnet` | バランス型 | 標準的な用途 |
+| `opus` | 高品質・高コスト | 複雑なコードベース |
+
+GitHub Actionsでのコスト効率を考慮すると`haiku`が推奨される。モデルの詳細は[Claude Code Integration](Claude-Code-Integration)を参照。
+
+Sources: [.github/workflows/wiki.yml:30-35]()
+
+## 実際のwiki.ymlの全文
+
+wikigenリポジトリ自身のwiki.ymlは以下の通りである。
 
 ```yaml
 name: Generate Wiki
@@ -269,8 +302,9 @@ on:
   push:
     branches: [main]
     paths:
-      - '*.go'        # ソースファイルに合わせて調整
+      - '*.go'
       - 'go.mod'
+      - 'go.sum'
 
 permissions:
   contents: write
@@ -289,7 +323,8 @@ jobs:
       - name: Build wikigen
         run: go build -o wikigen .
 
-      - uses: actions/setup-node@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
 
@@ -299,7 +334,7 @@ jobs:
       - name: Generate wiki
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: ./wikigen -lang en -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" owner/repo
+        run: ./wikigen -lang en -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" tomohiro-owada/wikigen
 
       - name: Retry failed pages
         if: always()
@@ -311,154 +346,44 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone https://x-access-token:${GITHUB_TOKEN}@github.com/owner/repo.wiki.git wiki-repo
-          cp -r wiki-output/repo/* wiki-repo/
+          git clone https://x-access-token:${GITHUB_TOKEN}@github.com/tomohiro-owada/wikigen.wiki.git wiki-repo 2>/dev/null || {
+            echo "::warning::Wiki not initialized. Enable Wiki in repo settings and create an initial page."
+            exit 0
+          }
+          cp -r wiki-output/wikigen/* wiki-repo/
           cd wiki-repo
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git diff --staged --quiet || (git commit -m "Update wiki" && git push)
+          if git diff --staged --quiet; then
+            echo "No wiki changes"
+          else
+            git commit -m "Update wiki ($(date -u +%Y-%m-%d))"
+            git push
+            echo "Wiki updated successfully"
+          fi
 ```
 
-`owner/repo`を実際のリポジトリ名に置き換えること。
+Sources: [.github/workflows/wiki.yml:1-70]()
 
-Sources: [README.md:222-274]()
+## トラブルシューティング
 
----
-
-## その他のワークフロー
-
-### claude.yml — Claudeアシスタント
-
-IssueやPRのコメントで`@claude`をメンションすると、Claude Codeアクションが起動してコメントの内容に基づいて処理を実行する。
-
-```yaml
-on:
-  issue_comment:
-    types: [created]
-  pull_request_review_comment:
-    types: [created]
-  issues:
-    types: [opened, assigned]
-  pull_request_review:
-    types: [submitted]
-```
-
-条件として、コメント本文またはIssueタイトルに`@claude`が含まれる場合のみ実行される。
-
-Sources: [.github/workflows/claude.yml:1-50]()
-
-### claude-code-review.yml — 自動コードレビュー
-
-PRの作成・更新時に自動でコードレビューを実行する。
-
-```yaml
-on:
-  pull_request:
-    types: [opened, synchronize, ready_for_review, reopened]
-```
-
-`anthropics/claude-code-action@v1`とプラグインシステムを使用し、`code-review`プラグインによるレビューを自動実行する。
-
-Sources: [.github/workflows/claude-code-review.yml:1-45]()
-
-### release.yml — マルチプラットフォームリリース
-
-バージョンタグ（`v*`）のプッシュ時にマルチプラットフォームバイナリをビルドしてGitHub Releaseを作成する。[Build & Deployment](Build-and-Deployment)を参照。
-
----
-
-## ワークフロー間のシークレット利用
-
-```mermaid
-flowchart TD
-    A[GitHub Secrets] --> B[CLAUDE_CODE_OAUTH_TOKEN]
-    A --> C[GITHUB_TOKEN\n自動発行]
-    B --> D[wiki.yml\nGenerate wiki ステップ]
-    B --> E[wiki.yml\nRetry failed pages ステップ]
-    B --> F[claude.yml\nClaude Code ステップ]
-    B --> G[claude-code-review.yml\nClaude Code Review ステップ]
-    C --> H[wiki.yml\nGenerate wiki ステップ\n-token フラグ]
-    C --> I[wiki.yml\nPush to wiki ステップ]
-```
-
-| シークレット | 用途 | 登録方法 |
-|---|---|---|
-| `CLAUDE_CODE_OAUTH_TOKEN` | Claude CLIの認証 | `claude setup-token` で生成後、手動登録 |
-| `GITHUB_TOKEN` | リポジトリclone、Wikiプッシュ | GitHub Actionsが自動発行（登録不要） |
-
-Sources: [.github/workflows/wiki.yml:38-50]()
-
----
-
-## 長期運用パターン
-
-### pathsフィルターのカスタマイズ
-
-プロジェクトの言語・構成に応じて`paths`フィルターを調整することで、無関係なコミットでWikiが再生成されることを防止できる。
-
-```yaml
-# Pythonプロジェクトの例
-paths:
-  - 'src/**/*.py'
-  - 'requirements.txt'
-  - 'pyproject.toml'
-
-# TypeScriptプロジェクトの例
-paths:
-  - 'src/**/*.ts'
-  - 'src/**/*.tsx'
-  - 'package.json'
-```
-
-Sources: [README.md:229-232]()
-
-### 言語・モデルの選択
-
-| パラメータ | 推奨値 | 備考 |
-|---|---|---|
-| `-lang` | `en` または `ja` | [Language Support](Language-Support)参照 |
-| `-model` | `haiku` | コスト・速度重視。高品質が必要な場合は`sonnet` |
-| `-pp` | `3` | ページ並列数。大規模リポジトリでは増加を検討 |
-
-### OAuthトークンの更新スケジュール
-
-OAuthトークンは約1年で期限切れとなる。定期的なトークン更新スケジュールを設けることが推奨される。
-
-```
-年1回のトークン更新手順:
-1. ローカル環境で claude setup-token を実行
-2. 生成されたトークンをコピー
-3. GitHub リポジトリ Settings → Secrets and variables → Actions
-4. CLAUDE_CODE_OAUTH_TOKEN の "Update secret" をクリック
-5. 新しいトークンを貼り付けて保存
-```
-
-代替として`ANTHROPIC_API_KEY`を使用する場合、トークン期限切れの問題は発生しないが、API利用料金が発生する点に留意すること。
-
-Sources: [README.md:278]()
-
-### Wikiの未初期化エラー対策
-
-WikiがGitHubで有効化・初期化されていない状態でワークフローが実行された場合、`Push to wiki`ステップは以下の警告を出力して正常終了する。
-
-```
-::warning::Wiki not initialized. Enable Wiki in repo settings and create an initial page.
-```
-
-この場合、ワークフロー全体はエラーにならず`exit 0`で終了する。解決には、GitHubリポジトリの設定でWikiを有効化し、Wikiタブから最初のページを手動作成して`.wiki.git`を初期化する必要がある。
-
-Sources: [.github/workflows/wiki.yml:52-55]()
-
----
+| 問題 | 原因 | 解決策 |
+|------|------|--------|
+| 認証エラー | `CLAUDE_CODE_OAUTH_TOKEN`が失効または未設定 | `claude setup-token`で再生成し、シークレットを更新 |
+| wiki.gitクローン失敗 | WikiがGitHubで未初期化 | リポジトリのWikiタブから初期ページを作成 |
+| タイムアウト | 大規模リポジトリでの生成に時間がかかる | `timeout-minutes`を増やすか、`-pp`の並列数を下げる |
+| 差分なしでスキップ | コード変更がない | `workflow_dispatch`で手動実行 |
+| 失敗ページが残る | ネットワーク不安定やAPI制限 | `-retry`フラグで失敗ページのみ再生成 |
 
 ## 関連ページ
 
-- [System Overview](System-Overview) — wikigenの目的とアーキテクチャ概要
-- [CLI Interface & Flags](CLI-Interface-and-Flags) — 全フラグと環境変数の詳細
-- [Configuration & Environment](Configuration-and-Environment) — `.env`ファイルと環境変数の設定
-- [Wiki Generation Pipeline](Wiki-Generation-Pipeline) — Wiki生成処理の内部フロー
-- [Error Handling & Retry Strategy](Error-Handling-and-Retry-Strategy) — エラー処理とリトライ戦略
-- [Build & Deployment](Build-and-Deployment) — リリースワークフローの詳細
-- [Claude Code Integration](Claude-Code-Integration) — Claude CLIとの連携詳細
-- [Language Support](Language-Support) — 多言語出力のサポート
+- [System Overview](System-Overview) — プロジェクトの目的と全体像
+- [Installation & Setup](Installation-Setup) — ローカル環境でのセットアップ手順
+- [CLI Usage & Commands](CLI-Usage-Commands) — 全フラグとオプションの詳細リファレンス
+- [Claude Code Integration](Claude-Code-Integration) — Claude CLIとの連携方法
+- [Error Handling & Retry Mechanism](Error-Handling-Retry) — エラーログとリトライ機構の詳細
+- [Build & Release Process](Build-Release-Process) — リリースワークフロー（release.yml）の詳細
+- [Output Format & Wiki Structure](Output-Format-Wiki-Structure) — 生成されるWikiファイルの構造
+- [Language Support & Localization](Language-Support-Localization) — 多言語出力オプション
+- [Configuration & Environment Variables](Configuration-Environment) — 設定ファイルと環境変数の詳細
