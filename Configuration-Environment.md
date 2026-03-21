@@ -1,31 +1,68 @@
-# Configuration & Environment Variables
+# Configuration & Environment
 
-Configuration in wikigen is managed through a three-tier system: default values, environment variables loaded from `.env` files, and command-line flags. This page documents all configuration options, how they work, their default values, and the precedence rules that determine which value takes effect.
+wikigen supports flexible configuration through environment variables defined in `.env` files and command-line flags. CLI flags take absolute precedence, allowing temporary overrides without modifying configuration files. This page provides a complete reference for all configurable options, their defaults, and how they interact.
 
-## Overview
+## Configuration Loading Order
 
-wikigen provides flexible configuration through three mechanisms:
+wikigen follows a three-tier configuration precedence system. When the program starts, it first loads `.env` files, then reads CLI flags, with each layer overriding the previous one.
 
-1. **Default Values** — Hard-coded fallbacks for all options
-2. **Environment Variables** — Loaded from `.env` and `.env.local` files
-3. **CLI Flags** — Command-line arguments that override all other sources
+```mermaid
+flowchart TD
+    A["Program Start"] --> B["loadEnvFile()"]
+    B --> C[".env file loaded<br/>KEY=VALUE pairs"]
+    C --> D[".env.local file loaded<br/>Overrides .env"]
+    D --> E["System Environment<br/>Already set variables"]
+    E --> F["CLI Flags Parsed<br/>flag.Parse()"]
+    F --> G["CLI Flag Values<br/>Take final precedence"]
+    G --> H["Runtime Configuration<br/>Ready for use"]
+```
 
-The precedence order is: **CLI flags > environment variables > defaults**.
+The loading sequence ensures that:
+1. Default `.env` files provide baseline configuration
+2. `.env.local` files allow local-specific overrides (typically in `.gitignore`)
+3. System environment variables can be set by the shell or CI/CD
+4. CLI flags provide run-time overrides for immediate needs
 
-This design allows configuration through environment variables in CI/CD environments (such as GitHub Actions), while still permitting command-line overrides for manual execution.
+**Sources:** [main.go:917,754-774](main.go#L754-L774)
 
-## Configuration Files
+## Environment File Format
 
-### .env File Format
+wikigen loads environment variables from two optional files, in order:
 
-wikigen automatically loads configuration from two files (in order):
-- `.env` — Primary configuration file
-- `.env.local` — Local overrides (optional, useful for personal settings)
+1. `.env` — Standard configuration file (committed to version control)
+2. `.env.local` — Local overrides (typically in `.gitignore`)
 
-Both files use the standard format: `KEY=value`, with support for comments starting with `#`.
+### File Parsing Rules
 
-```ini
-# GitHub Personal Access Token (optional — if empty, SSH is used)
+Each file uses a simple key=value format:
+
+```
+# Comments start with #
+GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+CLAUDE_MODEL=haiku
+WIKI_LANGUAGE=en
+
+# Empty lines are ignored
+WIKI_PARALLEL=2
+```
+
+**Parsing behavior:**
+
+- Lines starting with `#` are comments and are ignored
+- Empty lines are ignored
+- Leading and trailing whitespace around keys and values is trimmed
+- If an environment variable is already set in the shell, `.env` files will not override it (respecting shell-level precedence)
+
+The parser iterates through each line, splits on the first `=` character, and uses `strings.TrimSpace()` to clean keys and values. If an environment variable is already defined in the system environment (`os.Getenv(k) == ""`), it skips setting it from the file.
+
+**Sources:** [main.go:754-774](main.go#L754-L774)
+
+### Example .env File
+
+A typical `.env` file configuration looks like this:
+
+```bash
+# GitHub PAT (optional — if empty, SSH is used)
 GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 # Claude model (optional: haiku, sonnet, opus)
@@ -47,591 +84,333 @@ WIKI_OUTPUT_DIR=./wiki-output
 WIKI_CLONE_DIR=./.repos
 ```
 
-Sources: [main.go:719-739](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L719-L739)
+The `.env.example` file in the repository provides a template.
 
-### File Loading Logic
+**Sources:** [.env.example](.env.example)
 
-The `loadEnvFile()` function handles loading both `.env` and `.env.local`:
+## Configuration Helper Functions
 
-```go
-func loadEnvFile() {
-	for _, path := range []string{".env", ".env.local"} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if k, v, ok := strings.Cut(line, "="); ok {
-				k = strings.TrimSpace(k)
-				v = strings.TrimSpace(v)
-				if os.Getenv(k) == "" {
-					os.Setenv(k, v)
-				}
-			}
-		}
-	}
-}
-```
+wikigen provides three helper functions that read environment variables and apply type conversion, with fallback defaults:
 
-**Important**: If an environment variable is already set in the shell environment (e.g., `export GITHUB_TOKEN=...`), the value in `.env` files is ignored. This allows environment variables set by the shell to take priority over file-based configuration.
+### envOrDefault
 
-Sources: [main.go:719-739](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L719-L739)
-
-## Environment Variables Reference
-
-The following environment variables control wikigen's behavior:
-
-| Variable | Type | Default | Description |
-|----------|------|---------|-------------|
-| `GITHUB_TOKEN` | string | (empty = SSH) | GitHub Personal Access Token for HTTPS clone authentication. If empty, SSH is used |
-| `CLAUDE_MODEL` | string | (none) | Claude model to use: `haiku`, `sonnet`, or `opus`. If not specified, default API model is used |
-| `WIKI_LANGUAGE` | string | `ja` | Output language for generated wiki. Supported: `ja`, `en`, `zh`, `zh-tw`, `es`, `kr`, `vi`, `pt-br`, `fr`, `ru` |
-| `WIKI_PARALLEL` | integer | `1` | Number of repositories to process in parallel. Higher values process multiple repos concurrently |
-| `WIKI_PAGE_PARALLEL` | integer | `3` | Number of wiki pages to generate in parallel per repository. Higher values speed up page generation |
-| `WIKI_OUTPUT_DIR` | string | `./wiki-output` | Directory where generated wiki files are written |
-| `WIKI_CLONE_DIR` | string | `./.repos` | Directory where repositories are cloned for analysis |
-
-Sources: [.env.example:1-20](https://github.com/tomohiro-owada/wikigen/blob/main/.env.example), [main.go:908-915](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L908-L915)
-
-### Example Configuration
-
-A typical `.env` file for CI/CD environments:
-
-```bash
-# Use the GitHub token from CI secrets
-GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}
-
-# Use haiku for faster generation in CI
-CLAUDE_MODEL=haiku
-
-# Generate in English
-WIKI_LANGUAGE=en
-
-# Increase parallelism for CI resources
-WIKI_PARALLEL=4
-WIKI_PAGE_PARALLEL=5
-
-# Output to a standard location
-WIKI_OUTPUT_DIR=./wiki-output
-```
-
-## CLI Flags Reference
-
-All command-line flags and their corresponding environment variables:
-
-| Flag | Env Variable | Default | Description |
-|------|--------------|---------|-------------|
-| `-f FILE` | — | — | Read repository list from file (one per line) |
-| `-r REPOS` | — | — | Comma-separated list of repositories (e.g., `owner/repo1,owner/repo2`) |
-| `-token TOKEN` | `GITHUB_TOKEN` | (empty = SSH) | GitHub PAT. If empty, SSH authentication is used |
-| `-model MODEL` | `CLAUDE_MODEL` | — | Claude model (haiku, sonnet, opus) |
-| `-lang LANGUAGE` | `WIKI_LANGUAGE` | `ja` | Output language (ja, en, zh, zh-tw, es, kr, vi, pt-br, fr, ru) |
-| `-o DIRECTORY` | `WIKI_OUTPUT_DIR` | `./wiki-output` | Output directory for generated wiki |
-| `-clone-dir DIRECTORY` | `WIKI_CLONE_DIR` | `./.repos` | Directory for cloned repositories |
-| `-p COUNT` | `WIKI_PARALLEL` | `1` | Number of parallel repositories |
-| `-pp COUNT` | `WIKI_PAGE_PARALLEL` | `3` | Number of parallel pages per repository |
-| `-claude PATH` | — | `claude` | Path to claude CLI binary |
-| `-log FILE` | — | (stderr) | Log file path. If empty, logs go to stderr |
-| `-retry` | — | false | Retry only failed pages in existing output (no full regeneration) |
-| `-dry-run` | — | false | Determine wiki structure only; do not generate page content |
-| `-json` | — | false | Output results as JSON to stdout instead of human-readable format |
-| `-local DIRECTORY` | — | — | Use local directory instead of cloning from GitHub |
-
-Sources: [main.go:884-917](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L884-L917)
-
-## Configuration Precedence
-
-```mermaid
-graph TD
-A["1. CLI Flags"] -->|Highest Priority| D["Effective Configuration"]
-B["2. Environment Variables<br/>from .env or shell"] -->|Medium Priority| D
-C["3. Default Values<br/>compiled into binary"] -->|Lowest Priority| D
-```
-
-The precedence rules work as follows:
-
-1. **CLI flags take precedence** — If you specify `-model haiku` on the command line, it always wins
-2. **Environment variables are second** — If no CLI flag is given but `CLAUDE_MODEL=sonnet` is in `.env`, that is used
-3. **Defaults are last** — If both CLI and environment variable are absent, the hard-coded default is used
-
-Example scenarios:
-
-**Scenario 1: CLI overrides everything**
-```bash
-export WIKI_PARALLEL=1          # Environment variable
-./wikigen -p 4 owner/repo       # CLI flag takes precedence
-# Result: parallel = 4
-```
-
-**Scenario 2: Environment variable is used when no CLI flag given**
-```bash
-export WIKI_PARALLEL=4
-./wikigen owner/repo            # No -p flag
-# Result: parallel = 4
-```
-
-**Scenario 3: Default is used when both are absent**
-```bash
-unset WIKI_PARALLEL
-./wikigen owner/repo            # No -p flag, no env var
-# Result: parallel = 1 (default)
-```
-
-Sources: [main.go:694-710](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L694-L710)
-
-## Helper Functions for Configuration
-
-wikigen uses three helper functions to retrieve configuration values with fallback logic:
-
-### envOrDefault (String)
+Reads a string environment variable and returns a fallback if not set:
 
 ```go
 func envOrDefault(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
+    if v := os.Getenv(key); v != "" {
+        return v
+    }
+    return fallback
 }
 ```
 
-Used for string configuration. Returns the environment variable if set and non-empty, otherwise returns the fallback value.
+Used for string options like model selection and language.
 
-### envOrDefaultInt (Integer)
+### envOrDefaultInt
+
+Reads an integer environment variable, validates it, and returns a fallback if not set or invalid:
 
 ```go
 func envOrDefaultInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		var i int
-		fmt.Sscan(v, &i)
-		if i > 0 {
-			return i
-		}
-	}
-	return fallback
+    if v := os.Getenv(key); v != "" {
+        var i int
+        fmt.Sscan(v, &i)
+        if i > 0 {
+            return i
+        }
+    }
+    return fallback
 }
 ```
 
-Used for integer configuration. Parses the environment variable as an integer, validates that it is positive, and returns the fallback if invalid or not set.
+Used for numeric options like parallelism flags. Values must be greater than 0, otherwise the fallback is used.
 
-### envOrDefaultBool (Boolean)
+### envOrDefaultBool
+
+Reads a boolean environment variable with flexible value matching:
 
 ```go
 func envOrDefaultBool(key string, fallback bool) bool {
-	if v := os.Getenv(key); v != "" {
-		return v == "true" || v == "1" || v == "yes"
-	}
-	return fallback
+    if v := os.Getenv(key); v != "" {
+        return v == "true" || v == "1" || v == "yes"
+    }
+    return fallback
 }
 ```
 
-Used for boolean configuration. Accepts `"true"`, `"1"`, or `"yes"` (case-sensitive) as true values.
+Accepts `"true"`, `"1"`, or `"yes"` as truthy values. Any other non-empty value is treated as falsy.
 
-Sources: [main.go:694-717](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L694-L717)
+**Sources:** [main.go:729-752](main.go#L729-L752)
 
-## Detailed Configuration Options
+## Configuration Reference
 
-### Authentication Configuration
+All configurable options, their environment variables, defaults, and descriptions:
 
-#### GITHUB_TOKEN / -token
+| CLI Flag | Environment Variable | Default | Description |
+|---|---|---|---|
+| `-f` | — | — | File path containing repository list (one per line) |
+| `-r` | — | — | Comma-separated repository list (e.g., `owner/repo1,owner/repo2`) |
+| `-local` | — | — | Use local directory instead of cloning (skips git operations) |
+| `-token` | `GITHUB_TOKEN` | (empty → use SSH) | GitHub Personal Access Token for HTTPS authentication |
+| `-model` | `CLAUDE_MODEL` | (empty) | Claude model name (e.g., `haiku`, `sonnet`, `opus`) |
+| `-lang` | `WIKI_LANGUAGE` | `ja` | Output language (e.g., `ja`, `en`) |
+| `-o` | `WIKI_OUTPUT_DIR` | `./wiki-output` | Output directory for generated wiki |
+| `-clone-dir` | `WIKI_CLONE_DIR` | `./.repos` | Directory where repositories are cloned |
+| `-p` | `WIKI_PARALLEL` | `1` | Number of repositories to process in parallel |
+| `-pp` | `WIKI_PAGE_PARALLEL` | `3` | Number of pages per repository to generate in parallel |
+| `-claude` | — | `claude` | Path to the `claude` CLI binary |
+| `-log` | — | (stderr) | Log file path; if empty, logs go to standard error |
+| `-retry` | — | `false` | Retry only failed pages in existing wiki-output |
+| `-dry-run` | — | `false` | Determine structure only; do not generate page content |
+| `-json` | — | `false` | Output results as JSON to stdout |
 
-Specifies GitHub authentication method:
+### Notes on Specific Options
 
-- **Value**: GitHub Personal Access Token (PAT) string
-- **Default**: Empty (SSH authentication)
-- **When to use PAT**:
-  - Running in CI/CD environments without SSH key setup
-  - Using GitHub API with authentication requirements
-  - Environments behind restrictive firewalls that block SSH
+**`GITHUB_TOKEN`** — If this environment variable or `-token` flag is not set, wikigen uses SSH authentication via your local git SSH key configuration. SSH is the default authentication method.
 
-- **When to use SSH** (default):
-  - Local development
-  - Environments with SSH keys already configured
-  - No need to manage additional secrets
+**`CLAUDE_MODEL`** — If not specified, the default Claude model configured in your Claude Code installation is used. Common values are `haiku`, `sonnet`, and `opus`.
 
-**Example with PAT:**
-```bash
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-./wikigen owner/repo
-```
+**`WIKI_LANGUAGE`** — Defaults to Japanese (`ja`). Set to `en` for English or other language codes as needed.
 
-**Example with SSH:**
-```bash
-# SSH key must be configured for github.com
-./wikigen owner/repo  # No -token flag, uses SSH
-```
+**`WIKI_PARALLEL`** — Number of repositories processed concurrently. Default is 1 (sequential). Increasing this improves throughput but uses more memory.
 
-Sources: [main.go:155-165](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L155-L165), [README.md:154-159](https://github.com/tomohiro-owada/wikigen/blob/main/README.md#L154-L159)
+**`WIKI_PAGE_PARALLEL`** — Number of pages generated in parallel within each repository. Default is 3. Does not apply when `-dry-run` is used.
 
-### Claude Model Selection
+**`WIKI_CLONE_DIR`** — Repositories are cloned into this directory. Each repository gets a subdirectory based on the repository name. See [Authentication & Git Integration](Authentication-Git-Integration) for details.
 
-#### CLAUDE_MODEL / -model
+**Sources:** [main.go:937-951](main.go#L937-L951)
 
-Selects which Claude model to use for generation:
+## CLI Flags Override Environment Variables
 
-| Model | Speed | Capability | Cost | Use Case |
-|-------|-------|-----------|------|----------|
-| `haiku` | Fast | Good | Low | CI/CD, large projects |
-| `sonnet` | Medium | Excellent | Medium | Balanced, recommended |
-| `opus` | Slow | Best | High | Complex analyses |
-
-**Example:**
-```bash
-./wikigen -model haiku owner/repo          # Fast generation
-./wikigen -model sonnet owner/repo         # Balanced
-./wikigen -model opus owner/repo           # Most capable
-```
-
-If not specified, the Claude API uses the authenticated account's default model.
-
-Sources: [main.go:909, 118-119](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L909)
-
-### Language Configuration
-
-#### WIKI_LANGUAGE / -lang
-
-Controls the output language for generated wiki pages:
-
-Supported languages:
-- `ja` — Japanese (日本語) — **DEFAULT**
-- `en` — English
-- `zh` — Mandarin Chinese (中文)
-- `zh-tw` — Traditional Chinese (繁體中文)
-- `es` — Spanish (Español)
-- `kr` — Korean (한국어)
-- `vi` — Vietnamese (Tiếng Việt)
-- `pt-br` — Brazilian Portuguese (Português Brasileiro)
-- `fr` — French (Français)
-- `ru` — Russian (Русский)
-
-**Example:**
-```bash
-./wikigen -lang en owner/repo           # English
-./wikigen -lang ja owner/repo           # Japanese
-export WIKI_LANGUAGE=en && ./wikigen owner/repo
-```
-
-Sources: [main.go:364-376](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L364-L376), [main.go:910](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L910)
-
-### Parallelism Configuration
-
-#### WIKI_PARALLEL / -p
-
-Controls how many repositories are processed concurrently:
-
-- **Default**: `1` (sequential processing)
-- **Recommended**: Equal to number of CPU cores or less
-- **Impact**: Higher values speed up multi-repo processing but consume more resources
+When a configuration option has both a CLI flag and an environment variable, the CLI flag always takes precedence. This allows for ad-hoc overrides:
 
 ```bash
-./wikigen -p 4 -f repos.txt     # Process 4 repos in parallel
+# .env has WIKI_OUTPUT_DIR=./wiki-output
+# But this invocation uses a different output dir:
+./wikigen -o /tmp/wiki-output owner/repo
+
+# .env has CLAUDE_MODEL=haiku
+# But this invocation uses sonnet:
+./wikigen -model sonnet owner/repo
 ```
 
-Sources: [main.go:914, 1020](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L914)
+This precedence is enforced by Go's `flag` package, which sets default values from environment variables but allows CLI arguments to override those defaults during `flag.Parse()`.
 
-#### WIKI_PAGE_PARALLEL / -pp
+**Sources:** [main.go:937-951](main.go#L937-L951)
 
-Controls how many wiki pages are generated in parallel **per repository**:
+## Environment Variable Precedence
 
-- **Default**: `3` (generate 3 pages at once per repo)
-- **Recommended**: `3-5` for good throughput
-- **Impact**: Higher values speed up page generation but require more memory and Claude API parallelism
+Environment variables set in the shell or CI/CD system take precedence over values defined in `.env` files. The `loadEnvFile()` function only calls `os.Setenv()` if the variable is not already set:
+
+```go
+if os.Getenv(k) == "" {
+    os.Setenv(k, v)
+}
+```
+
+This allows CI/CD pipelines to set variables at runtime without needing to modify `.env` files:
 
 ```bash
-./wikigen -p 2 -pp 5 -f repos.txt    # 2 repos in parallel, 5 pages per repo
-```
-
-Combined effect: With `-p 4 -pp 5`, up to 20 pages can be generated simultaneously (4 repos × 5 pages).
-
-Sources: [main.go:915, 567](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L915)
-
-### Directory Configuration
-
-#### WIKI_OUTPUT_DIR / -o
-
-Directory where generated wiki files are written:
-
-- **Default**: `./wiki-output`
-- **Structure**: Creates subdirectory per project: `wiki-output/{project-name}/`
-- **Contents**: `.md` files, `Home.md`, `_Sidebar.md`, `_errors.log`
-
-```bash
-./wikigen -o /data/wikis owner/repo     # Output to /data/wikis/owner/
-```
-
-#### WIKI_CLONE_DIR / -clone-dir
-
-Directory where repositories are cloned for analysis:
-
-- **Default**: `./.repos`
-- **Structure**: Creates subdirectory per repo: `.repos/{owner}_{repo}/`
-- **Note**: Can be deleted after generation; clones are only needed during processing
-
-```bash
-./wikigen -clone-dir /tmp/repo-clones owner/repo
-```
-
-Sources: [main.go:911-912, 520-524](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L911-L912)
-
-## Operational Flags
-
-### -dry-run
-
-Previews wiki structure without generating content:
-
-- Determines how many pages will be created
-- Validates repository access
-- Exits after structure planning phase
-- Useful for testing configuration before full generation
-
-```bash
-./wikigen -dry-run owner/repo    # Plan structure, no content generation
-```
-
-Sources: [main.go:903, 558-563](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L903)
-
-### -retry
-
-Regenerates only failed pages in existing output:
-
-- Scans `wiki-output/` for pages marked as failed
-- Regenerates only those pages (not the entire wiki)
-- Useful for recovering from transient Claude API failures
-- Does not re-clone repositories (uses existing clones)
-
-```bash
-./wikigen -retry                 # Retry all failed pages across all projects
-```
-
-Sources: [main.go:902, 743-877](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L902)
-
-### -json
-
-Outputs structured JSON results instead of human-readable text:
-
-Useful for scripting and integration with CI/CD systems.
-
-**Example output:**
-```json
-[
-  {
-    "project": "owner/repo",
-    "repos": ["owner/repo"],
-    "output_dir": "/path/to/wiki-output/repo",
-    "pages": [
-      {
-        "title": "System Overview",
-        "filename": "System-Overview",
-        "size": 5120,
-        "status": "ok"
-      }
-    ],
-    "total_pages": 15,
-    "failed": 0,
-    "duration": "2m30s",
-    "status": "completed"
-  }
-]
-```
-
-```bash
-./wikigen -json owner/repo | jq '.[] | .total_pages'   # Extract page count
-```
-
-Sources: [main.go:904, 1058-1061](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L904)
-
-### -local
-
-Uses local directory instead of cloning from GitHub:
-
-- Skips git clone step
-- Analyzes existing local repository
-- Useful for offline analysis or testing
-
-```bash
-./wikigen -local ./my-repo      # Analyze /path/to/my-repo
-```
-
-Sources: [main.go:905, 492-495](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L905)
-
-### -log
-
-Writes logs to a file instead of stderr:
-
-- **Default**: stderr (terminal output)
-- **Format**: Timestamped log entries
-- Useful for capturing logs in batch/CI environments
-
-```bash
-./wikigen -log wikigen.log owner/repo
-```
-
-Sources: [main.go:916, 927-934](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L916)
-
-## Configuration Examples
-
-### Example 1: Development Mode (Single Repo, SSH)
-
-For local development with SSH authentication:
-
-```bash
-# .env
-WIKI_LANGUAGE=en
-WIKI_PAGE_PARALLEL=5
-WIKI_OUTPUT_DIR=./wiki-output
-
-# Command line
-./wikigen owner/repo
-```
-
-### Example 2: CI/CD Pipeline (PAT, Fast Model, High Parallelism)
-
-For GitHub Actions or similar CI/CD systems:
-
-```bash
-# .env or GitHub Actions secrets
-GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}
-CLAUDE_MODEL=haiku
-WIKI_LANGUAGE=en
-WIKI_PARALLEL=4
-WIKI_PAGE_PARALLEL=5
-
-# Command line
+export WIKI_PARALLEL=8
+export CLAUDE_MODEL=opus
 ./wikigen -f repos.txt
 ```
 
-### Example 3: Production Batch Processing (Multiple Projects)
+**Sources:** [main.go:768-770](main.go#L768-L770)
 
-For processing many repositories with optimal settings:
+## Complete Configuration Priority Order
 
-```bash
-# .env
-GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-CLAUDE_MODEL=sonnet
-WIKI_LANGUAGE=en
-WIKI_PARALLEL=8
-WIKI_PAGE_PARALLEL=5
-WIKI_OUTPUT_DIR=/data/wikis
-WIKI_CLONE_DIR=/tmp/clones
+From lowest to highest precedence:
 
-# Command line
-./wikigen -f all-repos.txt -log batch.log
+1. **Hard-coded defaults** — Built into the program (e.g., `./wiki-output`)
+2. **`.env` file** — Committed project configuration
+3. **`.env.local` file** — Local machine overrides
+4. **Shell environment variables** — Set by `export` or CI/CD
+5. **CLI flags** — Command-line arguments (highest precedence)
 
-# Later, retry failures
-./wikigen -retry -log retry.log
-```
-
-### Example 4: Testing with Dry-Run
-
-To preview wiki structure before committing to full generation:
+Example showing all layers:
 
 ```bash
-./wikigen -dry-run -lang en owner/repo
-# Output: "Dry run: 18 pages planned in ./wiki-output/repo/"
+# .env defines:
+# WIKI_PARALLEL=2
+# WIKI_OUTPUT_DIR=./wiki-output
+
+# .env.local defines:
+# WIKI_OUTPUT_DIR=/data/wiki
+
+# Shell has:
+export WIKI_PARALLEL=4
+
+# Command:
+./wikigen -p 8 -lang en owner/repo
+
+# Result:
+# - WIKI_PARALLEL = 8 (from CLI flag)
+# - WIKI_OUTPUT_DIR = /data/wiki (from .env.local)
+# - WIKI_LANGUAGE = en (from CLI flag)
 ```
+
+## Positional Arguments and File Input
+
+In addition to configuration options, wikigen accepts repository inputs in multiple ways:
+
+### Command-Line Positional Arguments
+
+Repositories can be passed as positional arguments:
+
+```bash
+./wikigen owner/repo1 owner/repo2 owner/repo3
+```
+
+This is internally converted to a comma-separated list and assigned to the `-r` option. If `-r` is already set, positional arguments are ignored.
+
+**Sources:** [main.go:954-959](main.go#L954-L959)
+
+### Repository List File (`-f` flag)
+
+Specify a file containing one repository per line:
+
+```bash
+./wikigen -f repos.txt
+```
+
+See [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) for detailed format specification and multi-repository wiki support.
+
+## Local Directory Support
+
+The `-local` flag allows wikigen to work with a local directory instead of cloning:
+
+```bash
+./wikigen -local /path/to/repo -o output
+```
+
+When `-local` is set, positional arguments are treated as project names rather than repository specifications, and no git cloning occurs.
+
+**Sources:** [main.go:955-956](main.go#L955-L956)
+
+## Logging Configuration
+
+### Log File Output
+
+By default, wikigen logs to standard error. Redirect logs to a file using `-log`:
+
+```bash
+./wikigen -log build.log -f repos.txt
+```
+
+The log file is opened in append mode (`os.O_APPEND`), allowing multiple runs to accumulate logs.
+
+### Error Logging
+
+In addition to the console log file, wikigen writes generation errors to `_errors.log` in each project's output directory. This file contains timestamped error messages from failed page generations.
+
+See [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) for details on error logging and the retry mechanism.
+
+**Sources:** [main.go:962-969](main.go#L962-L969)
+
+## Configuration in CI/CD
+
+When running wikigen in GitHub Actions or other CI/CD systems, use environment variables to configure the build:
+
+```yaml
+env:
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  CLAUDE_MODEL: haiku
+  WIKI_LANGUAGE: en
+  WIKI_PARALLEL: 4
+```
+
+CLI flags can override these for specific runs:
+
+```yaml
+- name: Generate wiki
+  run: ./wikigen -p 4 -pp 5 -lang en -f repos.txt
+```
+
+See [Build & Deployment](Build-Deployment) for a complete GitHub Actions example.
 
 ## Configuration Validation
 
-wikigen validates configuration at startup:
+wikigen validates configuration during startup:
 
-1. **Claude CLI Check**: Verifies `claude` binary is in PATH (or specified with `-claude`)
-2. **Repository Format**: Validates `owner/repo` format
-3. **Path Validation**: Prevents path traversal attacks (`..`)
-4. **Shell Injection Prevention**: Rejects dangerous characters (`;`, `&`, `|`, etc.)
+- **Integer values** must be greater than 0 or the fallback is used
+- **Boolean values** are true if set to `"true"`, `"1"`, or `"yes"`
+- **Repository inputs** are validated against the `owner/repo` format
+- **Paths** are converted to absolute paths using `filepath.Abs()`
 
-```go
-var validRepoPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
+See [Input Validation & Security](Input-Validation-Security) for repository format validation rules.
 
-func validateRepo(repo string) error {
-	if !validRepoPattern.MatchString(repo) {
-		return fmt.Errorf("invalid repo format: %q (expected owner/repo)", repo)
-	}
-	if strings.Contains(repo, "..") {
-		return fmt.Errorf("path traversal detected in repo: %q", repo)
-	}
-	if strings.ContainsAny(repo, ";&|`$(){}[]!~") {
-		return fmt.Errorf("invalid characters in repo: %q", repo)
-	}
-	return nil
-}
+## Practical Configuration Examples
+
+### Example 1: Basic Configuration
+
+Minimal setup for testing:
+
+```bash
+cp .env.example .env
+# Edit .env with your GitHub token if needed
+./wikigen owner/repo
 ```
 
-Sources: [main.go:78-92](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L78-L92), [main.go:936-939](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L936-L939)
+### Example 2: Batch Processing with Parallelism
 
-## Environment Variable Resolution Flow
+Process multiple repositories with high parallelism:
 
-The following diagram shows how configuration values are resolved:
-
-```mermaid
-graph TD
-    A["Application Start"] --> B["loadEnvFile()"]
-    B -->|Reads .env, .env.local| C["Environment Variables Loaded"]
-    C --> D["Parse CLI Flags"]
-    D --> E{"CLI Flag Provided?"}
-    E -->|Yes| F["Use CLI Flag Value"]
-    E -->|No| G{"Environment Variable Set?"}
-    G -->|Yes| H["Use Environment Variable"]
-    G -->|No| I["Use Default Value"]
-    F --> J["Effective Configuration"]
-    H --> J
-    I --> J
-    J --> K["Generate Wiki"]
+```bash
+export WIKI_PARALLEL=4
+export WIKI_PAGE_PARALLEL=5
+export CLAUDE_MODEL=sonnet
+./wikigen -f repos.txt -lang en
 ```
 
-Sources: [main.go:719-739, 882-917](https://github.com/tomohiro-owada/wikigen/blob/main/main.go#L719-L739)
+### Example 3: Dry Run for Structure Preview
 
-## Integration with CI/CD
+Preview the wiki structure without generating page content:
 
-### GitHub Actions
-
-wikigen integrates with GitHub Actions through environment variables:
-
-```yaml
-jobs:
-  wiki:
-    runs-on: ubuntu-latest
-    env:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Generate Wiki
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WIKI_LANGUAGE: en
-          WIKI_PARALLEL: 4
-          WIKI_PAGE_PARALLEL: 5
-        run: ./wikigen -model haiku owner/repo
+```bash
+./wikigen -dry-run -f repos.txt
 ```
 
-All environment variables prefixed with `WIKI_` or referenced in `.env` can be set via GitHub Actions `env` keyword.
+### Example 4: Local Directory with Custom Output
 
-Sources: [README.md:208-278](https://github.com/tomohiro-owada/wikigen/blob/main/README.md#L208-L278)
+Generate wiki for a local repository with custom output directory:
 
-## Troubleshooting Configuration
+```bash
+./wikigen -local /home/user/my-repo -o /tmp/wiki-output
+```
 
-**Problem**: "claude: command not found"
-- **Cause**: Claude CLI not installed or not in PATH
-- **Solution**: Install Claude CLI (`npm install -g @anthropic-ai/claude-code`) or use `-claude /path/to/claude`
+### Example 5: Retry Failed Pages
 
-**Problem**: Clone fails with authentication error
-- **Cause**: Neither PAT nor SSH configured correctly
-- **Solution**: Either set `GITHUB_TOKEN` or ensure SSH key is registered with GitHub
+Regenerate only failed pages from a previous run:
 
-**Problem**: Pages fail to generate
-- **Cause**: Model not available in Claude API account, or API limits exceeded
-- **Solution**: Check model name (haiku/sonnet/opus), or reduce parallelism (`-pp 1`)
+```bash
+./wikigen -retry -model opus
+```
 
-**Problem**: Configuration from .env not taking effect
-- **Cause**: Environment variable already set in shell (takes precedence), or syntax error in .env
-- **Solution**: Check with `env | grep WIKI_`, verify `.env` format (no quotes needed)
+### Example 6: JSON Output for Scripting
+
+Get structured output for automated processing:
+
+```bash
+./wikigen -json -f repos.txt | jq '.[] | select(.status == "failed")'
+```
+
+## Configuration Reset
+
+wikigen has no persistent configuration state. To reset to defaults:
+
+1. Delete or rename `.env.local`
+2. Use CLI flags to override specific options
+3. Omit environment variables from the shell
+
+All configuration is applied fresh on each program invocation.
 
 ## Related Pages
 
-- [Installation & Setup](Installation-Setup) — Initial configuration and environment setup
-- [CLI Usage & Commands](CLI-Usage-Commands) — All CLI flags and options
-- [Repository Access & Authentication](Repository-Access-Authentication) — SSH and PAT authentication details
-- [Parallel Processing & Concurrency](Parallel-Processing-Concurrency) — How parallelism options affect performance
-- [GitHub Actions Integration](GitHub-Actions-Integration) — CI/CD configuration
+- [CLI Usage & Commands](CLI-Usage-Commands) — Complete reference for CLI flags and usage patterns
+- [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) — repos.txt format and repository input specifications
+- [Authentication & Git Integration](Authentication-Git-Integration) — SSH vs. PAT authentication setup and git configuration
+- [Build & Deployment](Build-Deployment) — Building wikigen from source and GitHub Actions integration
+- [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) — Error logging and retry configuration
+- [Parallel Processing & Performance](Parallel-Processing-Performance) — Parallelism flag tuning and performance optimization

@@ -1,61 +1,39 @@
 # CLI-Usage-Commands
 
-本ページは wikigen の完全なコマンドリファレンスを提供する。利用可能なすべてのフラグ、環境変数、入力形式（`repos.txt`・カンマ区切り・位置引数）、単一リポジトリ処理とバッチ処理、ドライランモード、リトライ機能、JSON 出力について説明する。wikigen の全体的な動作については [System Overview](System-Overview) を、設定ファイルの詳細については [Configuration & Environment Variables](Configuration-Environment) を参照のこと。
+wikigen のコマンドラインインターフェース（CLI）に関する完全なリファレンスページである。本ページでは、利用可能なすべてのフラグ・オプション・動作モードを詳細に説明し、代表的な使用例とパターンを提示する。設定ファイルや環境変数との関係については [Configuration & Environment](Configuration-Environment) を、入力形式の詳細については [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) を参照されたい。
+
+wikigen は Go 言語で実装された単一バイナリのコマンドラインツールであり、標準ライブラリの `flag` パッケージを用いてオプションを解析する。すべてのフラグは環境変数または `.env` ファイルによるデフォルト値の上書きをサポートしており、柔軟な設定管理が可能である。
 
 ## 基本的な使い方
 
-wikigen はビルドされたシングルバイナリとして動作する。ソースリポジトリを指定する方法は複数あり、位置引数・`-r` フラグ・`-f` フラグの 3 種類をサポートしている。
-
-Sources: [main.go:881-1004]()
-
-### 実行形式
+### シンタックス
 
 ```
-wikigen [フラグ] [owner/repo ...]
+wikigen [フラグ] owner/repo [owner/repo2 ...]
+wikigen [フラグ] /path/to/local/repo
+wikigen -f repos.txt [フラグ]
 ```
+
+### 最小構成の例
 
 ```bash
-# 単一リポジトリ（位置引数）
+# 単一リポジトリのWikiを生成
 ./wikigen owner/repo
 
-# 複数リポジトリ（位置引数・スペース区切り）
+# 複数リポジトリを同時に指定
 ./wikigen owner/repo1 owner/repo2
 
-# カンマ区切りリポジトリ（-r フラグ）
-./wikigen -r "owner/repo1,owner/repo2"
-
-# ファイルからバッチ指定（-f フラグ）
+# ファイルからリポジトリ一覧を読み込む
 ./wikigen -f repos.txt
-
-# ローカルディレクトリを直接指定（クローン不要）
-./wikigen -local ./my-project
 ```
 
-## コマンドフラグ一覧
+Sources: [main.go:1033-1046]()
 
-以下のフラグはすべて `main()` 関数内で `flag` パッケージを使って定義されている。CLIフラグは環境変数より優先される。
+## CLIフラグ一覧
 
-Sources: [main.go:884-917]()
+### フラグ定義の実装
 
-| フラグ | 型 | デフォルト値 | 環境変数 | 説明 |
-|---|---|---|---|---|
-| `-f` | string | `""` | なし | リポジトリリストファイルのパス |
-| `-r` | string | `""` | なし | カンマ区切りのリポジトリ指定 |
-| `-token` | string | `$GITHUB_TOKEN` | `GITHUB_TOKEN` | GitHub PAT（未設定時は SSH を使用） |
-| `-model` | string | `""` | `CLAUDE_MODEL` | Claude モデル名（例：`haiku`, `sonnet`, `opus`） |
-| `-lang` | string | `ja` | `WIKI_LANGUAGE` | 出力言語コード |
-| `-o` | string | `./wiki-output` | `WIKI_OUTPUT_DIR` | Wiki 出力先ディレクトリ |
-| `-clone-dir` | string | `./.repos` | `WIKI_CLONE_DIR` | リポジトリのクローン先ディレクトリ |
-| `-p` | int | `1` | `WIKI_PARALLEL` | リポジトリレベルの並列数 |
-| `-pp` | int | `3` | `WIKI_PAGE_PARALLEL` | プロジェクトごとのページ並列数 |
-| `-log` | string | `""` (stderr) | なし | ログファイルのパス |
-| `-claude` | string | `claude` | なし | claude バイナリのパス |
-| `-retry` | bool | `false` | なし | 失敗ページのみ再生成するモード |
-| `-dry-run` | bool | `false` | なし | 構造決定のみ実行（ページ生成なし） |
-| `-json` | bool | `false` | なし | 結果を JSON で stdout に出力 |
-| `-local` | string | `""` | なし | クローンせずローカルディレクトリを使用 |
-
-### フラグ定義コード
+wikigen の全フラグは `main()` 関数内で Go 標準の `flag` パッケージを使用して定義されている。
 
 ```go
 flag.BoolVar(&retryFailed, "retry", false, "retry only failed pages in existing wiki-output")
@@ -69,372 +47,167 @@ flag.StringVar(&model, "model", envOrDefault("CLAUDE_MODEL", ""), "claude model 
 flag.StringVar(&language, "lang", envOrDefault("WIKI_LANGUAGE", "ja"), "output language")
 flag.StringVar(&outputDir, "o", envOrDefault("WIKI_OUTPUT_DIR", "./wiki-output"), "output directory")
 flag.StringVar(&cloneDir, "clone-dir", envOrDefault("WIKI_CLONE_DIR", "./.repos"), "clone directory")
+flag.StringVar(&claudePath, "claude", "claude", "path to claude binary")
 flag.IntVar(&parallel, "p", envOrDefaultInt("WIKI_PARALLEL", 1), "parallel projects/repos")
 flag.IntVar(&pageParallel, "pp", envOrDefaultInt("WIKI_PAGE_PARALLEL", 3), "parallel pages per project")
+flag.StringVar(&logFile, "log", "", "log file path (default: stderr)")
 ```
 
-## 環境変数と .env ファイル
+Sources: [main.go:937-951]()
 
-wikigen は起動時に `.env` および `.env.local` ファイルを自動的に読み込む。
+### フラグ参照表
 
-Sources: [main.go:719-739](), [.env.example:1-20]()
+| フラグ | 型 | デフォルト値 | 対応環境変数 | 説明 |
+|--------|------|-------------|-------------|------|
+| `-retry` | bool | false | なし | 既存の wiki-output 内の失敗ページのみ再生成 |
+| `-dry-run` | bool | false | なし | 構造決定のみ実行し、ページ生成は行わない |
+| `-json` | bool | false | なし | 結果を JSON 形式で stdout に出力 |
+| `-local` | string | `""` | なし | クローン不要のローカルディレクトリを指定 |
+| `-f` | string | `""` | なし | リポジトリ一覧ファイルのパス（1行1エントリ） |
+| `-r` | string | `""` | なし | カンマ区切りのリポジトリ一覧 |
+| `-token` | string | `$GITHUB_TOKEN` | `GITHUB_TOKEN` | GitHub Personal Access Token |
+| `-model` | string | `""` | `CLAUDE_MODEL` | Claude モデル指定（haiku / sonnet / opus） |
+| `-lang` | string | `"ja"` | `WIKI_LANGUAGE` | 出力言語 |
+| `-o` | string | `"./wiki-output"` | `WIKI_OUTPUT_DIR` | 出力ディレクトリ |
+| `-clone-dir` | string | `"./.repos"` | `WIKI_CLONE_DIR` | クローン先ディレクトリ |
+| `-claude` | string | `"claude"` | なし | claude バイナリのパス |
+| `-p` | int | 1 | `WIKI_PARALLEL` | プロジェクト/リポジトリの並列数 |
+| `-pp` | int | 3 | `WIKI_PAGE_PARALLEL` | プロジェクト内のページ並列数 |
+| `-log` | string | `""` (stderr) | なし | ログファイルのパス |
 
-### .env ファイルの形式
+Sources: [main.go:937-951]()
 
-```ini
-# GitHub Personal Access Token（省略時はSSH認証を使用）
-# GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+### フラグと環境変数の優先順位
 
-# Claude モデル（省略可: haiku, sonnet, opus）
-# CLAUDE_MODEL=haiku
-
-# 出力言語（デフォルト: ja）
-# WIKI_LANGUAGE=ja
-
-# リポジトリ並列数（デフォルト: 1）
-# WIKI_PARALLEL=2
-
-# ページ並列数（デフォルト: 3）
-# WIKI_PAGE_PARALLEL=3
-
-# 出力ディレクトリ（デフォルト: ./wiki-output）
-# WIKI_OUTPUT_DIR=./wiki-output
-
-# クローン先ディレクトリ（デフォルト: ./.repos）
-# WIKI_CLONE_DIR=./.repos
+```mermaid
+flowchart TD
+    A[CLI フラグが指定された] --> B{フラグ値を使用}
+    C[CLI フラグが未指定] --> D{環境変数が存在するか}
+    D -->|Yes| E[環境変数値を使用]
+    D -->|No| F{.env ファイルが存在するか}
+    F -->|Yes| G[.env の値を使用]
+    F -->|No| H[コード内デフォルト値を使用]
 ```
 
-### 優先順位
+CLI フラグが最も高い優先度を持ち、次に環境変数、次に `.env` ファイル、最後にコード内のデフォルト値が適用される。詳細は [Configuration & Environment](Configuration-Environment) を参照。
 
-```
-CLIフラグ > 環境変数（シェル） > .env ファイル > デフォルト値
-```
+## 入力モード
 
-環境変数が既に設定されている場合、`.env` の値は上書きされない（`os.Getenv(k) == ""` の場合のみ設定）。
-
-Sources: [main.go:730-734]()
-
-## 入力形式
-
-### 位置引数（直接指定）
-
-リポジトリを `owner/repo` 形式で直接引数として渡す。複数指定する場合はスペースで区切る。
-
-Sources: [main.go:919-925]()
+### 単一リポジトリモード（コマンドライン引数）
 
 ```bash
 ./wikigen owner/repo
 ./wikigen owner/repo1 owner/repo2 owner/repo3
 ```
 
-`-r` フラグが未指定の場合、位置引数はカンマ結合されてリポジトリリストとして解釈される。
+### バッチモード（-f フラグ）
 
-### カンマ区切り（-r フラグ）
+`-f` フラグでリポジトリ一覧ファイルを指定することで、複数リポジトリを一括処理できる。
 
 ```bash
-./wikigen -r "owner/repo1,owner/repo2"
-./wikigen -r "myproject:owner/frontend,myproject:owner/backend"
+./wikigen -f repos.txt
+./wikigen -f repos.txt -p 2 -pp 5
 ```
 
-### repos.txt ファイル（-f フラグ）
-
-バッチ処理には `-f` フラグでリポジトリリストファイルを指定する。
-
-Sources: [main.go:947-954](), [main.go:674-690]()
-
-#### スタンドアロン形式
-
-各リポジトリが独立した Wiki として生成される。
+**repos.txt の記述例：**
 
 ```
-# コメント行（# で始まる）は無視される
-owner/repo1
-owner/repo2
-owner/repo3
+owner/repo                    # GitHubリポジトリ（クローン）
+/path/to/local/repo           # ローカルディレクトリ（クローン不要）
+./relative/path               # 相対パスのローカルディレクトリ
+project:owner/repo1           # プロジェクトグループに含めるリポジトリ
+project:/path/to/local        # プロジェクトグループ内のローカルディレクトリ
 ```
 
-#### グループ形式（マルチリポジトリ Wiki）
-
-`project:owner/repo` 形式で指定すると、同じプロジェクト名のリポジトリが1つの Wiki に統合される。
-
-```
-# スタンドアロン Wiki（リポジトリごとに個別生成）
-owner/repo1
-owner/repo2
-
-# マルチリポジトリ Wiki（複数リポジトリを1つの Wiki にまとめる）
-myproject:owner/frontend-repo
-myproject:owner/backend-repo
-myproject:owner/shared-repo
-```
-
-#### リポジトリリスト解析のフロー
-
-```mermaid
-flowchart TD
-    A[repos.txt 読み込み] --> B{行のパース}
-    B --> C{コロンを含む?}
-    C -- はい --> D{スラッシュを含まないプレフィックス?}
-    D -- はい --> E[グループに追加\nproject → owner/repo]
-    D -- いいえ --> F[スタンドアロンに追加]
-    C -- いいえ --> F
-    F --> G[スタンドアロン WikiTask]
-    E --> H[グループ WikiTask]
-```
-
-Sources: [main.go:674-690]()
+ファイルの読み込みは以下のように実装されている：
 
 ```go
-func parseRepoList(lines []string) (standalone []RepoEntry, groups map[string][]string) {
-    groups = make(map[string][]string)
-    for _, line := range lines {
-        line = strings.TrimSpace(line)
-        if line == "" || strings.HasPrefix(line, "#") {
-            continue
-        }
-        if before, after, ok := strings.Cut(line, ":"); ok && !strings.Contains(before, "/") {
-            groups[before] = append(groups[before], after)
-        } else {
-            standalone = append(standalone, RepoEntry{Repo: line})
-        }
+if reposFile != "" {
+    data, err := os.ReadFile(reposFile)
+    if err != nil {
+        log.Fatalf("Failed to read repos file: %v", err)
     }
-    return
+    lines = append(lines, strings.Split(string(data), "\n")...)
 }
+```
+
+Sources: [main.go:984-990]()
+
+### カンマ区切りモード（-r フラグ）
+
+```bash
+./wikigen -r "owner/repo1,owner/repo2,project:owner/repo3"
 ```
 
 ### ローカルディレクトリモード（-local フラグ）
 
-GitHub からクローンせずに、ローカルのディレクトリを直接指定して Wiki を生成する。CI 環境や既にソースが手元にある場合に有用。
-
-Sources: [main.go:905](), [main.go:969-976]()
+GitHub からのクローンを行わず、ローカルディレクトリを対象として Wiki を生成する。
 
 ```bash
-# ローカルディレクトリを指定（プロジェクト名はディレクトリ名から自動設定）
-./wikigen -local ./my-project
-
-# 位置引数でプロジェクト名を明示指定
-./wikigen -local ./my-project MyProjectName
+./wikigen -local /path/to/my/project
+./wikigen -local ./my-project my-project-name
 ```
 
-`-local` 指定時はリポジトリ検証もスキップされる。
-
-Sources: [main.go:482-486]()
-
-## 処理フローの概要
-
-```mermaid
-flowchart TD
-    A[wikigen 起動] --> B[.env 読み込み]
-    B --> C[フラグ解析]
-    C --> D{-retry?}
-    D -- はい --> E[retryFailedPages 実行]
-    D -- いいえ --> F{入力源の決定}
-    F --> G[-local モード?]
-    G -- はい --> H[ローカルディレクトリタスク]
-    G -- いいえ --> I[repos.txt / -r / 位置引数 解析]
-    I --> J[タスクリスト構築]
-    H --> J
-    J --> K{タスクが空?}
-    K -- はい --> L[使い方を表示して終了]
-    K -- いいえ --> M[並列で generateWiki 実行]
-    M --> N{-json?}
-    N -- はい --> O[JSON を stdout に出力]
-    N -- いいえ --> P[完了メッセージを stderr に出力]
+```go
+if localDir != "" {
+    projectName := filepath.Base(localDir)
+    if flag.NArg() > 0 {
+        projectName = flag.Arg(0)
+    }
+    tasks = append(tasks, task{name: projectName, repos: []string{projectName}})
+}
 ```
 
-Sources: [main.go:940-1068]()
+Sources: [main.go:1006-1012]()
 
-## 単一リポジトリ処理
+詳細は [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) を参照。
 
-### 最小構成での実行
+## 動作モード
+
+### ドライランモード（-dry-run）
+
+ドライランモードでは、Wiki の構造（ページ一覧・タイトル・説明）の決定のみ行い、実際のページ生成は実行しない。生成予定のページ数と出力先を確認するために使用する。
 
 ```bash
-./wikigen owner/repo
-```
-
-デフォルト設定（日本語出力、並列数1、ページ並列数3）でWikiを生成する。
-
-### モデルと言語の指定
-
-```bash
-# Haiku モデルで英語 Wiki を生成
-./wikigen -model haiku -lang en owner/repo
-
-# Sonnet モデルで日本語 Wiki（デフォルト）
-./wikigen -model sonnet owner/repo
-```
-
-### 出力ディレクトリの変更
-
-```bash
-./wikigen -o ./my-wiki-output owner/repo
-```
-
-生成結果は `{outputDir}/{project}/` 以下に格納される。
-
-## バッチ処理
-
-### repos.txt を使ったバッチ実行
-
-```bash
-# 直列処理（デフォルト）
-./wikigen -f repos.txt
-
-# リポジトリを2並列で処理
-./wikigen -f repos.txt -p 2
-
-# リポジトリ2並列・ページ5並列
-./wikigen -f repos.txt -p 2 -pp 5
-```
-
-### 並列処理の制御
-
-```mermaid
-flowchart TD
-    A[バッチタスク群] --> B[セマフォ: -p フラグ]
-    B --> C1[プロジェクト1]
-    B --> C2[プロジェクト2]
-    C1 --> D1[ページセマフォ: -pp フラグ]
-    C2 --> D2[ページセマフォ: -pp フラグ]
-    D1 --> E1[ページ生成 goroutine群]
-    D2 --> E2[ページ生成 goroutine群]
-```
-
-Sources: [main.go:565-617](), [main.go:1019-1050]()
-
-並列数の設定目安：
-
-| 環境 | `-p`（リポジトリ並列） | `-pp`（ページ並列） |
-|---|---|---|
-| ローカル開発 | `1`（デフォルト） | `3`（デフォルト） |
-| CI（低負荷） | `1` | `3–5` |
-| CI（高性能マシン） | `2–3` | `5–8` |
-
-## ドライランモード（-dry-run）
-
-`-dry-run` フラグを指定すると、Wiki の構造（ページ一覧）を決定するところまで実行し、実際のページ生成は行わない。生成されるページ数やタイトルを事前に確認したい場合に有用。
-
-Sources: [main.go:557-563]()
-
-```bash
-# 単一リポジトリのドライラン
 ./wikigen -dry-run owner/repo
-
-# ファイル指定でのドライラン
 ./wikigen -dry-run -f repos.txt
 ```
 
-実行例：
-
-```
-🚀 Processing 1 wikis (parallel: 1, pages: 3, model: default, dry-run)
-
-[wikigen] Dry run: 18 pages planned in ./wiki-output/wikigen/
-```
-
-`-dry-run` 時の動作：
-1. リポジトリのクローン（またはローカルディレクトリの使用）
-2. Claude による構造決定（Phase 1）の実行
-3. `Home.md` と `_Sidebar.md` の生成
-4. ページ数を出力して終了
-
-Sources: [main.go:557-563]()
+内部実装では、Phase 1（構造決定）完了後にステータスを `"dry-run"` に設定して処理を終了する：
 
 ```go
 if dryRun {
     result.Status = "dry-run"
-    fmt.Fprintf(os.Stderr, "\n[%s] Dry run: %d pages planned in %s/\n", projectName, len(allPages), wikiDir)
+    fmt.Fprintf(os.Stderr, "\n[%s] Dry run: %d pages planned in %s/\n",
+        projectName, len(allPages), wikiDir)
     progress.done(projectName)
     return result, nil
 }
 ```
 
-## リトライモード（-retry）
-
-`-retry` フラグを指定すると、既存の出力ディレクトリをスキャンして失敗したページのみを再生成する。「Content generation failed」を含むファイルや 200 バイト未満のファイルが失敗とみなされる。
-
-Sources: [main.go:743-877]()
-
-```bash
-# 失敗ページのみ再生成
-./wikigen -retry
-
-# 出力ディレクトリと言語を指定してリトライ
-./wikigen -retry -o ./my-wiki-output -lang en
-```
-
-### リトライの動作フロー
+Sources: [main.go:587-592]()
 
 ```mermaid
 flowchart TD
-    A[-retry 実行] --> B[outputDir を ReadDir]
-    B --> C{各プロジェクトディレクトリ}
-    C --> D{各 .md ファイル}
-    D --> E{失敗判定}
-    E -- 200 バイト未満 --> F[失敗リストに追加]
-    E -- Content generation failed 含む --> F
-    E -- 正常 --> G[スキップ]
-    F --> H[Home.md から説明を取得]
-    H --> I[claudeCall でページ再生成]
-    I --> J{生成成功?}
-    J -- はい --> K[ファイル保存・成功メッセージ]
-    J -- いいえ --> L[エラーログ出力]
+    A[開始] --> B[リポジトリのクローン/検証]
+    B --> C[Phase 1: 構造決定]
+    C --> D{dry-run フラグ?}
+    D -->|Yes| E[ページ数を表示して終了]
+    D -->|No| F[Phase 2: ページ生成]
+    F --> G[Wiki 出力完了]
 ```
 
-Sources: [main.go:743-877]()
+### JSON出力モード（-json）
 
-### 自動リトライ（通常生成時）
-
-通常の生成中も、各ページは最大 3 回まで自動リトライされる。
-
-Sources: [main.go:583-607]()
-
-```go
-maxRetries := 3
-var success bool
-
-for attempt := 1; attempt <= maxRetries; attempt++ {
-    if attempt > 1 {
-        progress.set(projectName, fmt.Sprintf("🔄 %d/%d %s (retry %d)", idx+1, len(allPages), page.Title, attempt))
-    }
-    os.Remove(filename)
-    _, err := claudeCall(claudePath, model, repoDirs, "", pagePrompt(...), wikiDir)
-    if err != nil {
-        continue
-    }
-    written, readErr := os.ReadFile(filename)
-    if readErr == nil && len(written) > 100 {
-        success = true
-        break
-    }
-}
-```
-
-## JSON 出力モード（-json）
-
-`-json` フラグを指定すると、生成結果を JSON 形式で stdout に出力する。stderr には通常の進捗表示が出力されるため、`2>/dev/null` で分離できる。
-
-Sources: [main.go:1058-1062]()
+`-json` フラグを指定すると、処理結果を構造化された JSON 形式で stdout に出力する。スクリプトや CI/CD パイプラインでの自動化に適している。通常のログ出力は stderr に継続して出力されるため、リダイレクトで分離できる。
 
 ```bash
-# JSON 出力（進捗は stderr に出力）
 ./wikigen -json owner/repo
-
-# stderr を捨てて JSON のみ取得
-./wikigen -json owner/repo 2>/dev/null
-
-# jq で特定フィールドを抽出
+./wikigen -json -f repos.txt
 ./wikigen -json owner/repo 2>/dev/null | jq '.[] | .project, .total_pages, .status'
-
-# 失敗ページがあるかチェック
-./wikigen -json -f repos.txt 2>/dev/null | jq '.[] | select(.failed > 0)'
 ```
 
-### JSON 出力スキーマ
-
-`WikiResult` 型の配列として出力される。
-
-Sources: [main.go:96-112]()
+出力される JSON のデータ構造は以下の通り：
 
 ```go
 type WikiResult struct {
@@ -456,264 +229,400 @@ type WikiPageResult struct {
 }
 ```
 
-### JSON 出力例
+Sources: [main.go:117-133]()
+
+JSON の書き出し処理：
+
+```go
+if outputJSON {
+    enc := json.NewEncoder(os.Stdout)
+    enc.SetIndent("", "  ")
+    enc.Encode(results)
+}
+```
+
+Sources: [main.go:1102-1105]()
+
+**JSON 出力例：**
 
 ```json
 [
   {
-    "project": "wikigen",
-    "repos": ["owner/wikigen"],
-    "output_dir": "/path/to/wiki-output/wikigen",
+    "project": "owner/repo",
+    "repos": ["owner/repo"],
+    "output_dir": "./wiki-output/owner_repo",
     "pages": [
       {
         "title": "System Overview",
-        "filename": "System-Overview",
-        "size": 8423,
-        "status": "ok"
-      },
-      {
-        "title": "Architecture & Design",
-        "filename": "Architecture-Design",
-        "size": 0,
-        "status": "failed"
+        "filename": "System-Overview.md",
+        "size": 4821,
+        "status": "success"
       }
     ],
-    "total_pages": 18,
-    "failed": 1,
-    "duration": "4m32s",
-    "status": "completed"
+    "total_pages": 12,
+    "failed": 0,
+    "duration": "3m24s",
+    "status": "success"
   }
 ]
 ```
 
-`status` フィールドの値：
+詳細は [Progress Tracking & Output Modes](Progress-Tracking-Output-Modes) を参照。
 
-| 値 | 説明 |
-|---|---|
-| `running` | 生成中（中間状態） |
-| `completed` | 正常完了 |
-| `dry-run` | ドライランモードで完了 |
-| `error` | エラーが発生 |
+### リトライモード（-retry）
 
-ページ単位の `status` フィールドの値：
+`-retry` フラグを指定すると、既存の `wiki-output` ディレクトリ内で生成に失敗したページを検出し、それらのみを再生成する。失敗ページの判定は、コンテンツに `"Content generation failed"` が含まれているか、ファイルサイズが 200 バイト未満であるかどうかで行われる。
 
-| 値 | 説明 |
-|---|---|
-| `pending` | 生成待ち（中間状態） |
-| `ok` | 正常生成（200 バイト以上） |
-| `failed` | 生成失敗 |
-
-Sources: [main.go:619-633]()
-
-## 進捗表示
-
-生成中は stderr にリアルタイム進捗が表示される。進捗は `\r` を使って同一行に上書き更新される。
-
-Sources: [main.go:47-58]()
-
-```
-🚀 Processing 2 wikis (parallel: 2, pages: 3, model: haiku)
-
-[1/2 50%] dala-delivery 📝 5/20 (25%) API-Specification | myproject 📥 cloning...
+```bash
+./wikigen -retry
+./wikigen -retry -pp 5
 ```
 
-## 入力バリデーション
-
-wikigen は全リポジトリ入力を検証してから処理を開始する。
-
-Sources: [main.go:79-92]()
+失敗ページの検出ロジック：
 
 ```go
-var validRepoPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
-
-func validateRepo(repo string) error {
-    if !validRepoPattern.MatchString(repo) {
-        return fmt.Errorf("invalid repo format: %q (expected owner/repo)", repo)
-    }
-    if strings.Contains(repo, "..") {
-        return fmt.Errorf("path traversal detected in repo: %q", repo)
-    }
-    if strings.ContainsAny(repo, ";&|`$(){}[]!~") {
-        return fmt.Errorf("invalid characters in repo: %q", repo)
-    }
-    return nil
+if strings.Contains(string(content), "Content generation failed") || len(content) < 200 {
+    title := strings.TrimSuffix(f.Name(), ".md")
+    failedFiles = append(failedFiles, struct {
+        projectDir string
+        filename   string
+        title      string
+    }{projectDir, strings.TrimSuffix(f.Name(), ".md"), title})
 }
 ```
 
-- `owner/repo` 形式のみ受け付ける（英数字・`.`・`_`・`-` のみ許可）
-- パストラバーサル（`..`）を拒否
-- シェルインジェクション文字（`;`, `&`, `|` など）を拒否
+Sources: [main.go:808-815]()
 
-`-local` モード使用時はバリデーションをスキップする。
+リトライモードの起動：
 
-## 実世界での使用例
+```go
+if retryFailed {
+    retryFailedPages(claudePath, model, language, outputDir, cloneDir, pageParallel)
+    return
+}
+```
 
-### 例1：基本的なWiki生成
+Sources: [main.go:977-980]()
+
+詳細は [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) を参照。
+
+## モデル選択（-model）
+
+`-model` フラグで使用する Claude モデルを指定する。未指定の場合、Claude CLI のデフォルトモデルが使用される。
 
 ```bash
-./wikigen owner/myproject
+./wikigen -model haiku owner/repo      # 高速・低コスト
+./wikigen -model sonnet owner/repo     # バランス型
+./wikigen -model opus owner/repo       # 高精度
 ```
 
-### 例2：英語でWikiを生成
+指定されたモデルは `claude` コマンドの `--model` オプションとして渡される：
+
+```go
+func claudeCall(claudePath, model string, repoDirs []string, systemPrompt, prompt, workDir string) (string, error) {
+    args := []string{"-p", "--output-format", "text", "--dangerously-skip-permissions"}
+    if model != "" {
+        args = append(args, "--model", model)
+    }
+    // ...
+}
+```
+
+Sources: [main.go:137-145]()
+
+## 言語選択（-lang）
+
+生成される Wiki の出力言語を指定する。デフォルトは日本語（`ja`）である。
 
 ```bash
-./wikigen -lang en -model sonnet owner/myproject
+./wikigen -lang en owner/repo    # 英語で生成
+./wikigen -lang ja owner/repo    # 日本語で生成（デフォルト）
+./wikigen -lang zh owner/repo    # 中国語で生成
 ```
 
-### 例3：複数リポジトリをまとめて1つのWikiに
+環境変数 `WIKI_LANGUAGE` でデフォルト値を変更できる。
+
+## 並列処理フラグ（-p / -pp）
+
+### プロジェクト並列数（-p）
+
+`-p` フラグはプロジェクト（リポジトリグループ）の並列処理数を指定する。デフォルト値は 1（逐次処理）。
 
 ```bash
-# repos.txt を使用
-cat > repos.txt << 'EOF'
-myapp:owner/frontend
-myapp:owner/backend
-myapp:owner/infra
-EOF
-
-./wikigen -f repos.txt
+./wikigen -f repos.txt -p 3    # 最大3プロジェクトを同時処理
 ```
 
-### 例4：並列処理で高速生成
+### ページ並列数（-pp）
+
+`-pp` フラグはプロジェクト内のページ生成並列数を指定する。デフォルト値は 3。
 
 ```bash
-./wikigen -f repos.txt -p 3 -pp 5 -model haiku
+./wikigen owner/repo -pp 5    # 最大5ページを同時生成
 ```
 
-### 例5：ドライランで構造を確認してから生成
+### 並列処理の実装
+
+セマフォパターンを用いて並列数を制御する：
+
+```go
+progress := newProgress(len(tasks))
+sem := make(chan struct{}, parallel)
+var wg sync.WaitGroup
+
+for _, t := range tasks {
+    wg.Add(1)
+    sem <- struct{}{}
+    go func(t task) {
+        defer wg.Done()
+        defer func() { <-sem }()
+        result, err := generateWiki(claudePath, model, t.name, t.repos, token,
+            language, outputDir, cloneDir, pageParallel, dryRun, localDir, progress)
+        // ...
+    }(t)
+}
+wg.Wait()
+```
+
+Sources: [main.go:1064-1078]()
+
+```mermaid
+flowchart TD
+    A[タスク一覧] --> B[セマフォ初期化]
+    B --> C{空きスロットあり?}
+    C -->|Yes| D[goroutine 起動]
+    C -->|No| E[スロット空きを待機]
+    E --> D
+    D --> F[Wiki 生成処理]
+    F --> G[スロット解放]
+    G --> H{残タスクあり?}
+    H -->|Yes| C
+    H -->|No| I[WaitGroup 完了待ち]
+    I --> J[終了]
+```
+
+詳細は [Parallel Processing & Performance](Parallel-Processing-Performance) を参照。
+
+## 出力・ロギングフラグ
+
+### 出力ディレクトリ（-o）
 
 ```bash
-# まず構造を確認
-./wikigen -dry-run owner/myproject
-
-# 問題なければ本番実行
-./wikigen owner/myproject
+./wikigen -o /path/to/output owner/repo
 ```
 
-### 例6：GitHub Actions との統合
+デフォルト: `./wiki-output`（環境変数 `WIKI_OUTPUT_DIR` で変更可能）
 
-Sources: [.github/workflows/wiki.yml:1-68]()
-
-```yaml
-name: Generate Wiki
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '*.go'
-      - 'go.mod'
-
-permissions:
-  contents: write
-
-jobs:
-  wiki:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.22'
-      - name: Build wikigen
-        run: go build -o wikigen .
-      - name: Install Claude CLI
-        run: npm install -g @anthropic-ai/claude-code
-      - name: Generate wiki
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: ./wikigen -lang en -pp 3 -model haiku -token "${{ secrets.GITHUB_TOKEN }}" owner/repo
-      - name: Retry failed pages
-        if: always()
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: ./wikigen -retry
-```
-
-### 例7：JSON 出力を使ったスクリプト連携
+### クローンディレクトリ（-clone-dir）
 
 ```bash
-# 失敗数を確認
-./wikigen -json owner/repo 2>/dev/null | jq '[.[].failed] | add'
-
-# 全ページのファイル名と状態を一覧
-./wikigen -json owner/repo 2>/dev/null | jq -r '.[] | .pages[] | "\(.status)\t\(.filename)"'
+./wikigen -clone-dir /tmp/repos owner/repo
 ```
 
-### 例8：ログファイルへの出力
+デフォルト: `./.repos`（環境変数 `WIKI_CLONE_DIR` で変更可能）
+
+### ログファイル（-log）
 
 ```bash
-./wikigen -log ./wikigen.log -f repos.txt
+./wikigen -log /var/log/wikigen.log owner/repo
 ```
 
-## コマンド間の関係図
+未指定の場合、ログは stderr に出力される。
+
+```go
+if logFile != "" {
+    f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+    if err != nil {
+        log.Fatalf("Failed to open log file: %v", err)
+    }
+    defer f.Close()
+    log.SetOutput(f)
+}
+```
+
+Sources: [main.go:962-969]()
+
+### Claude バイナリパス（-claude）
+
+```bash
+./wikigen -claude /usr/local/bin/claude owner/repo
+```
+
+デフォルト: `claude`（PATH 上に存在することを前提とする）
+
+## 認証フラグ（-token）
+
+```bash
+./wikigen -token ghp_xxxxxxxxxxxx owner/repo
+```
+
+未指定の場合、環境変数 `GITHUB_TOKEN` の値が使用される。いずれも未設定の場合は SSH 認証が使用される。詳細は [Authentication & Git Integration](Authentication-Git-Integration) を参照。
+
+## 環境変数と .env ファイルのサポート
+
+### 環境変数解決ロジック
+
+```go
+func envOrDefault(key, fallback string) string {
+    if v := os.Getenv(key); v != "" {
+        return v
+    }
+    return fallback
+}
+
+func envOrDefaultInt(key string, fallback int) int {
+    if v := os.Getenv(key); v != "" {
+        var i int
+        fmt.Sscan(v, &i)
+        if i > 0 {
+            return i
+        }
+    }
+    return fallback
+}
+```
+
+Sources: [main.go:729-752]()
+
+### .env ファイルの読み込み
+
+`.env` および `.env.local` ファイルを自動的に検出・読み込む。環境変数として既に設定されている値は上書きされない。
+
+```go
+func loadEnvFile() {
+    for _, path := range []string{".env", ".env.local"} {
+        data, err := os.ReadFile(path)
+        if err != nil {
+            continue
+        }
+        for _, line := range strings.Split(string(data), "\n") {
+            line = strings.TrimSpace(line)
+            if line == "" || strings.HasPrefix(line, "#") {
+                continue
+            }
+            if k, v, ok := strings.Cut(line, "="); ok {
+                k = strings.TrimSpace(k)
+                v = strings.TrimSpace(v)
+                if os.Getenv(k) == "" {
+                    os.Setenv(k, v)
+                }
+            }
+        }
+    }
+}
+```
+
+Sources: [main.go:754-774]()
+
+**`.env.example` の内容：**
+
+```bash
+# GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# CLAUDE_MODEL=haiku
+# WIKI_LANGUAGE=ja
+# WIKI_PARALLEL=2
+# WIKI_PAGE_PARALLEL=3
+# WIKI_OUTPUT_DIR=./wiki-output
+# WIKI_CLONE_DIR=./.repos
+```
+
+## 使用例とパターン
+
+### 基本的なワークフロー
 
 ```mermaid
 sequenceDiagram
-    participant User as ユーザー
-    participant CLI as wikigen
-    participant FS as ファイルシステム
-    participant Git as git
-    participant Claude as claude CLI
+    participant U as ユーザー
+    participant CLI as wikigen CLI
+    participant G as GitHub
+    participant C as Claude CLI
 
-    User->>CLI: wikigen -f repos.txt -p 2 -pp 5
-    CLI->>FS: .env / .env.local 読み込み
-    CLI->>FS: repos.txt 読み込み
-    CLI->>CLI: タスクリスト構築
-    par リポジトリ並列処理
-        CLI->>Git: git clone (SSH/PAT)
-        Git-->>CLI: クローン完了
-        CLI->>Claude: 構造決定プロンプト送信
-        Claude-->>CLI: XML 構造返却
-        CLI->>FS: Home.md, _Sidebar.md 書き込み
-        par ページ並列処理
-            CLI->>Claude: ページ生成プロンプト送信
-            Claude->>FS: {PageName}.md 書き込み
-        end
-    end
-    CLI->>User: 完了メッセージ (stderr)
-    CLI->>User: JSON 結果 (stdout, -json 時)
+    U->>CLI: wikigen -dry-run owner/repo
+    CLI->>G: リポジトリをクローン
+    CLI->>C: Phase 1: 構造決定プロンプト
+    C-->>CLI: ページ一覧 (XML)
+    CLI-->>U: 計画ページ数を表示して終了
+
+    U->>CLI: wikigen owner/repo
+    CLI->>G: リポジトリをクローン
+    CLI->>C: Phase 1: 構造決定
+    C-->>CLI: ページ一覧
+    CLI->>C: Phase 2: 各ページ生成 (並列)
+    C-->>CLI: ページコンテンツ
+    CLI-->>U: Wiki 生成完了
 ```
 
-## 引数がない場合のヘルプ表示
+### 代表的な使用パターン
 
-Sources: [main.go:992-1003]()
+```bash
+# 1. 小規模プロジェクト（シンプル）
+./wikigen owner/repo
 
-引数・フラグが何も指定されていない場合、使い方を表示して終了する。
+# 2. 構造確認（コスト最小化）
+./wikigen -dry-run owner/repo
 
+# 3. 高速生成（haiku モデル使用）
+./wikigen -model haiku -pp 5 owner/repo
+
+# 4. 大規模バッチ処理
+./wikigen -f repos.txt -p 3 -pp 5 -model haiku
+
+# 5. 英語 Wiki の生成
+./wikigen -lang en owner/repo
+
+# 6. CI/CD での JSON 取得
+./wikigen -json -f repos.txt 2>/dev/null | jq '.'
+
+# 7. 失敗ページのみ再生成
+./wikigen -retry -pp 5
+
+# 8. ローカルディレクトリから生成
+./wikigen -local ./my-project
+
+# 9. 出力先とログを指定
+./wikigen -o /var/wiki -log /var/log/wikigen.log -f repos.txt
+
+# 10. GitHub Actions での使用
+./wikigen -token "$GITHUB_TOKEN" -json -f repos.txt
 ```
-Usage: wikigen [flags] owner/repo [owner/repo2 ...]
-       wikigen -f repos.txt
 
-repos.txt format:
-  owner/repo                    # standalone wiki
-  project:owner/repo1           # grouped into one wiki
-  project:owner/repo2
+### フラグの組み合わせ
 
-Prerequisites: git, claude CLI (authenticated)
-
-  -clone-dir string
-        clone directory (default "./.repos")
-  -dry-run
-        determine structure only, do not generate pages
-  -f string
-        file containing repo list (one per line)
-  ...
+```mermaid
+flowchart TD
+    A[wikigen 起動] --> B{入力ソース}
+    B -->|"-f ファイル"| C[ファイルからリポジトリ読込]
+    B -->|"-r リスト"| D[カンマ区切りリスト解析]
+    B -->|"-local パス"| E[ローカルディレクトリ使用]
+    B -->|"引数"| F[コマンドライン引数解析]
+    C & D & E & F --> G{動作モード}
+    G -->|"-dry-run"| H[構造決定のみ]
+    G -->|"-retry"| I[失敗ページ再生成]
+    G -->|"通常"| J[フル生成]
+    J --> K{出力形式}
+    K -->|"-json"| L[JSON を stdout に出力]
+    K -->|"通常"| M[進捗表示 + ファイル出力]
 ```
+
+## 前提条件
+
+wikigen を使用するには以下のツールが必要である：
+
+| ツール | 用途 | 確認コマンド |
+|--------|------|------------|
+| `git` | リポジトリのクローン | `git --version` |
+| `claude` CLI | Wiki コンテンツの生成 | `claude --version` |
+
+`claude` CLI は事前に認証済みである必要がある。詳細は [Claude Code Integration](Claude-Code-Integration) を参照。
 
 ## Related Pages
 
-- [System Overview](System-Overview) — プロジェクトの目的・コア機能・技術スタック
-- [Installation & Setup](Installation-Setup) — 前提条件・ビルド手順・初期設定
-- [Configuration & Environment Variables](Configuration-Environment) — 設定ファイルと環境変数の詳細リファレンス
-- [Architecture & Design](Architecture-Design) — 2フェーズ処理フローとシステム設計
-- [Dry-Run Mode & Structure Preview](Dry-Run-Mode-Structure-Preview) — ドライランモードの詳細
-- [Error Handling & Retry Mechanism](Error-Handling-Retry) — 自動リトライとエラーログの仕組み
-- [JSON Output & Structured Results](JSON-Output-Structured-Results) — JSON 出力フォーマットの詳細
-- [Parallel Processing & Concurrency](Parallel-Processing-Concurrency) — 並列処理アーキテクチャの詳細
-- [Multi-Repository Wiki Generation](Multi-Repository-Wiki-Generation) — マルチリポジトリWikiの生成方法
-- [Input Validation & Security](Input-Validation-Security) — 入力バリデーションとセキュリティ保証
-- [GitHub Actions Integration](GitHub-Actions-Integration) — GitHub Actionsによる自動Wiki生成
-- [Language Support & Localization](Language-Support-Localization) — 多言語出力のサポート詳細
-- [Repository Access & Authentication](Repository-Access-Authentication) — SSH・PAT認証の詳細
+- [System Overview](System-Overview) — wikigen の概要、目的、技術スタック
+- [Architecture & Design](Architecture-Design) — システム設計、処理パイプライン
+- [Configuration & Environment](Configuration-Environment) — 環境変数・.env ファイルの完全リファレンス
+- [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) — repos.txt 形式とリポジトリ指定方法
+- [Authentication & Git Integration](Authentication-Git-Integration) — GitHub 認証と git クローン設定
+- [Output Format & Wiki Structure](Output-Format-Wiki-Structure) — 出力ディレクトリ構造とファイル形式
+- [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) — エラー処理とリトライ戦略
+- [Parallel Processing & Performance](Parallel-Processing-Performance) — 並列処理の詳細とチューニング
+- [Progress Tracking & Output Modes](Progress-Tracking-Output-Modes) — 進捗表示と JSON 出力モード
+- [Build & Deployment](Build-Deployment) — ビルド方法と CI/CD 設定

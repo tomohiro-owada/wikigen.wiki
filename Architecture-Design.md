@@ -1,389 +1,565 @@
-# Architecture & Design
+# Architecture-Design
 
-wikigen follows a two-phase architecture for generating GitHub Wiki documentation from source code. The system is built as a single Go binary that orchestrates repository cloning, wiki structure determination via Claude Code, and parallel page generation. This page explains the high-level design, workflow, component relationships, and the rationale behind key architectural decisions.
+wikigenのシステムアーキテクチャ全体を解説するページである。入力から出力までの処理パイプライン、構造決定フェーズとページ生成フェーズの二段階処理、Claude Codeの呼び出し方法、および主要なデータ構造について詳述する。本ページを理解することで、wikigenがどのようにリポジトリのソースコードを解析し、GitHub Wikiを生成するかの全体像を把握できる。
 
-## System Overview
+システムの概要については[System Overview](System-Overview)を、Claude Codeとの連携詳細については[Claude Code Integration](Claude-Code-Integration)を、二段階生成処理のプロンプト設計については[Wiki Generation Processing Flow](Wiki-Generation-Processing-Flow)を参照すること。
 
-The wikigen architecture consists of three main layers:
+## システム概観
 
-1. **Repository Access Layer** — Fetches and manages source code via `git clone` with support for both SSH and HTTPS (PAT) authentication
-2. **Structure Determination Layer** — Uses Claude Code to analyze repositories and determine the optimal wiki structure
-3. **Concurrent Generation Layer** — Generates individual wiki pages in parallel using goroutines with configurable concurrency limits
+wikigenはGoで記述された単一ファイルのCLIツールである。外部ライブラリへの依存を持たず、Go標準ライブラリのみを使用して実装されている。アプリケーション全体が`main.go`（1113行）に収録されている。
 
-wikigen is deployed as a single executable binary with no external dependencies beyond git and the Claude CLI. See [Installation & Setup](Installation-Setup) for build and deployment information, and [System Overview](System-Overview) for the project's purpose and technology stack.
+Sources: [main.go:1-1113]()
 
-## Two-Phase Workflow
-
-The generation process follows a fixed two-phase sequence: first determine the structure, then generate all pages in parallel.
+### コンポーネント構成
 
 ```mermaid
 flowchart TD
-    A["Start"] --> B["Load Repositories"]
-    B --> C["Validate Repo Format"]
-    C --> D["Git Clone/Pull"]
-    D --> E["Phase 1: Structure<br/>Determination"]
-    E --> F["Claude Code:<br/>Analyze Codebase"]
-    F --> G["Parse XML Response<br/>to Page List"]
-    G --> H["Write Home.md<br/>& _Sidebar.md"]
-    H --> I{"Dry-Run<br/>Mode?"}
-    I -->|Yes| J["Exit"]
-    I -->|No| K["Phase 2: Parallel<br/>Generation"]
-    K --> L["Spawn Goroutines<br/>with Semaphore"]
-    L --> M["Generate Pages<br/>in Parallel"]
-    M --> N["Auto-Retry<br/>Failed Pages"]
-    N --> O["Write JSON Results"]
-    O --> P["Done"]
+    CLI[CLIエントリーポイント\nmain関数]
+    CONFIG[設定読み込み\n.env / CLIフラグ]
+    VALIDATE[入力バリデーション\nvalidateRepo / validateLocalDir]
+    PARSE[リポジトリリスト解析\nparseRepoList]
+    TASK[タスク構築\ntask 配列]
+    PROGRESS[進捗トラッカー\nProgress struct]
+    GENWIKI[Wiki生成\ngenerateWiki]
+    PHASE1[フェーズ1\n構造決定]
+    PHASE2[フェーズ2\nページ生成]
+    SUPPORT[補助ファイル生成\nHome.md / _Sidebar.md]
+    OUTPUT[出力\nJSON / テキスト]
+
+    CLI --> CONFIG
+    CONFIG --> VALIDATE
+    VALIDATE --> PARSE
+    PARSE --> TASK
+    TASK --> PROGRESS
+    TASK --> GENWIKI
+    GENWIKI --> PHASE1
+    PHASE1 --> PHASE2
+    PHASE2 --> SUPPORT
+    SUPPORT --> OUTPUT
 ```
 
-### Phase 1: Structure Determination
+## 主要データ構造
 
-In Phase 1, wikigen sends the cloned repositories to Claude Code with a system prompt enforcing XML output format. Claude Code analyzes the codebase and returns an XML structure defining all pages the wiki should contain.
+### WikiPage
+
+Wikiページ1件を表す構造体。フェーズ1でClaudeが決定した構造情報を保持し、フェーズ2でのコンテンツ生成に使用される。
+
+```go
+type WikiPage struct {
+    ID          string
+    Title       string
+    Filename    string
+    Description string
+    Content     string
+}
+```
+
+Sources: [main.go:62-68]()
+
+### RepoEntry
+
+リポジトリ1件のエントリを表す構造体。リモートリポジトリとローカルディレクトリの両方に対応する。
+
+```go
+type RepoEntry struct {
+    Project  string
+    Repo     string
+    LocalDir string
+}
+```
+
+Sources: [main.go:72-76]()
+
+### WikiResult / WikiPageResult
+
+生成処理の結果を格納する構造体。JSON出力モードや進捗表示に使用される。
+
+```go
+type WikiResult struct {
+    Project    string
+    Repos      []string
+    OutputDir  string
+    Pages      []WikiPageResult
+    TotalPages int
+    Failed     int
+    Duration   string
+    Status     string  // running|completed|error|dry-run
+}
+
+type WikiPageResult struct {
+    Title    string
+    Filename string
+    Size     int
+    Status   string  // ok|failed|pending
+}
+```
+
+Sources: [main.go:117-133]()
+
+### Progress
+
+並行処理中のリアルタイム進捗状況を管理する構造体。アトミックカウンタとミューテックスを組み合わせて、スレッドセーフな進捗追跡を実現している。
+
+```go
+type Progress struct {
+    mu         sync.Mutex
+    totalItems int
+    doneItems  int32
+    current    map[string]string
+}
+```
+
+Sources: [main.go:21-26]()
+
+### データ構造関係図
+
+```mermaid
+classDiagram
+    class WikiPage {
+        +string ID
+        +string Title
+        +string Filename
+        +string Description
+        +string Content
+    }
+
+    class RepoEntry {
+        +string Project
+        +string Repo
+        +string LocalDir
+    }
+
+    class WikiResult {
+        +string Project
+        +[]string Repos
+        +string OutputDir
+        +[]WikiPageResult Pages
+        +int TotalPages
+        +int Failed
+        +string Duration
+        +string Status
+    }
+
+    class WikiPageResult {
+        +string Title
+        +string Filename
+        +int Size
+        +string Status
+    }
+
+    class Progress {
+        -sync.Mutex mu
+        -int totalItems
+        -int32 doneItems
+        -map current
+    }
+
+    WikiResult "1" --> "many" WikiPageResult
+    WikiPage ..> WikiPageResult : 生成後に変換
+```
+
+## 処理パイプライン
+
+### 全体フロー
+
+```mermaid
+flowchart TD
+    INPUT_CLI[CLIフラグ / 引数]
+    INPUT_ENV[.env ファイル]
+    INPUT_FILE[repos.txt]
+
+    LOAD_ENV[loadEnvFile\n設定読み込み]
+    CHECK_CLAUDE[claude CLI\n存在確認]
+    PARSE_LIST[parseRepoList\nリスト解析]
+    BUILD_TASKS[タスク構築\nスタンドアロン / グループ]
+    INIT_PROGRESS[Progress初期化]
+
+    PARALLEL_LOOP[並行タスクループ\nセマフォ制御]
+    GEN_WIKI[generateWiki\nWiki生成]
+
+    PHASE1_CALL[claudeCall\n構造決定プロンプト]
+    PARSE_XML[parsePages\nXMLパース]
+    PHASE2_LOOP[ページ並行生成ループ]
+    PAGE_CALL[claudeCall\nページ生成プロンプト]
+    RETRY[リトライ処理\n最大3回]
+    WRITE_SUPPORT[Home.md / _Sidebar.md\n生成]
+
+    RESULT_JSON[JSON出力]
+    RESULT_TEXT[テキストサマリー]
+
+    INPUT_CLI --> LOAD_ENV
+    INPUT_ENV --> LOAD_ENV
+    INPUT_FILE --> PARSE_LIST
+    LOAD_ENV --> CHECK_CLAUDE
+    CHECK_CLAUDE --> PARSE_LIST
+    PARSE_LIST --> BUILD_TASKS
+    BUILD_TASKS --> INIT_PROGRESS
+    INIT_PROGRESS --> PARALLEL_LOOP
+    PARALLEL_LOOP --> GEN_WIKI
+    GEN_WIKI --> PHASE1_CALL
+    PHASE1_CALL --> PARSE_XML
+    PARSE_XML --> PHASE2_LOOP
+    PHASE2_LOOP --> PAGE_CALL
+    PAGE_CALL --> RETRY
+    RETRY --> WRITE_SUPPORT
+    WRITE_SUPPORT --> RESULT_JSON
+    WRITE_SUPPORT --> RESULT_TEXT
+```
+
+Sources: [main.go:916-1113]()
+
+## 二段階生成アーキテクチャ
+
+### フェーズ1: 構造決定
+
+`generateWiki()`関数内でフェーズ1として実行される構造決定処理では、対象リポジトリのソースコードを解析し、生成すべきWikiページの一覧とその概要をXML形式で取得する。
+
+Sources: [main.go:555-574]()
 
 ```mermaid
 sequenceDiagram
-    participant wikigen
-    participant Claude as Claude Code<br/>Agent
-    participant Tools as Claude Tools
-    participant Repo as Source Code
+    participant GW as generateWiki
+    participant CC as claudeCall
+    participant CL as Claude Code
+    participant FS as ファイルシステム
 
-    wikigen->>Claude: structure prompt<br/>+ repo dirs
-    Claude->>Tools: Read, Grep, Glob<br/>to analyze code
-    Tools->>Repo: scan codebase
-    Repo-->>Tools: code content
-    Tools-->>Claude: analysis results
-    Claude-->>wikigen: XML wiki_structure
-    wikigen->>wikigen: parsePages()<br/>XML → WikiPage[]
+    GW->>CC: structurePrompt + xmlSystemPrompt
+    CC->>CL: claude -p --add-dir [repoDirs]
+    CL->>FS: Read/Grep/Glob/Bash でコード解析
+    FS-->>CL: ソースコード内容
+    CL-->>CC: XML wiki_structure レスポンス
+    CC-->>GW: XML文字列
+    GW->>GW: cleanXMLResponse()
+    GW->>GW: parsePages() → WikiPage[]
 ```
 
-The XML response contains the complete page structure:
+Claudeへのシステムプロンプトには、XMLフォーマットでの応答を強制する指示が含まれる。
 
-```xml
+```go
+var xmlSystemPrompt = `You must respond with ONLY valid XML...
 <wiki_structure>
-  <title>Project Title</title>
-  <description>Project description</description>
+  <title>...</title>
   <pages>
-    <page id="page-1">
-      <title>System Overview</title>
-      <filename>System-Overview</filename>
-      <description>What this page covers</description>
-      <importance>high</importance>
-      <relevant_files>
-        <file_path>main.go</file_path>
-      </relevant_files>
+    <page id="...">
+      <title>...</title>
+      <filename>...</filename>
+      ...
     </page>
   </pages>
-</wiki_structure>
+</wiki_structure>`
 ```
 
-This structure is parsed into an in-memory `WikiPage` slice (source: main.go:399-434) which drives all subsequent page generation.
+Sources: [main.go:196-202]()
 
-### Phase 2: Parallel Page Generation
+### フェーズ2: ページ生成
 
-After structure determination, wikigen generates each page in parallel using goroutines controlled by a semaphore. Each page generation:
+構造決定フェーズで得られたページ一覧をもとに、各ページのMarkdownコンテンツをClaudeが生成する。複数ページをセマフォによって制御しながら並行処理する。
 
-1. Invokes Claude Code with the `pagePrompt` and page-specific context
-2. Waits for Claude to write the .md file directly
-3. Retries up to 3 times on failure
-4. Logs errors to `_errors.log` with timestamps
+Sources: [main.go:594-646]()
 
-The parallel architecture uses two concurrency levels:
+```mermaid
+sequenceDiagram
+    participant GW as generateWiki
+    participant SEM as ページセマフォ
+    participant CC as claudeCall
+    participant CL as Claude Code
+    participant FS as ファイルシステム
 
-- **Repository-level parallelism** (`-p` flag): Multiple repositories/projects processed simultaneously
-- **Page-level parallelism** (`-pp` flag): Pages within a single project generated in parallel
+    loop 各WikiPage
+        GW->>SEM: セマフォ取得
+        SEM-->>GW: 許可
+        GW->>CC: pagePrompt (ページ仕様 + 全ページリスト)
+        CC->>CL: claude -p --add-dir [repoDirs]
+        CL->>FS: ソースコードを Read
+        CL->>FS: [Filename].md を Write
+        FS-->>CL: 書き込み完了
+        CC-->>GW: 出力テキスト
+        GW->>FS: ファイルサイズ検証 (>100 bytes)
+        alt 失敗の場合
+            GW->>CC: リトライ (最大3回)
+        end
+        GW->>SEM: セマフォ解放
+    end
+```
+
+### ドライランモード
+
+`-dry-run`フラグが指定された場合、フェーズ1（構造決定）のみを実行し、フェーズ2（ページ生成）は行わない。生成予定ページ数と構造のみを確認できる。
+
+Sources: [main.go:587-592]()
+
+## Claude Code呼び出し機構
+
+### `claudeCall()`関数
+
+Claude CLIを`exec.Command`で起動するコア関数。標準入力にプロンプトを渡し、標準出力から生成結果を取得する。
+
+```go
+func claudeCall(claudePath, model string, repoDirs []string,
+                systemPrompt, prompt, workDir string) (string, error) {
+    args := []string{"-p", "--output-format", "text",
+                     "--dangerously-skip-permissions"}
+
+    if model != "" {
+        args = append(args, "--model", model)
+    }
+
+    for _, dir := range repoDirs {
+        args = append(args, "--add-dir", dir)
+    }
+
+    if systemPrompt != "" {
+        args = append(args, "--system-prompt", systemPrompt)
+    }
+
+    cmd := exec.Command(claudePath, args...)
+    cmd.Stdin = strings.NewReader(prompt)
+    // stdout/stderrキャプチャ、実行、出力返却
+}
+```
+
+Sources: [main.go:137-164]()
+
+### 使用CLIフラグ一覧
+
+| フラグ | 用途 |
+|--------|------|
+| `-p` | プリントモード（ツール使用可能） |
+| `--output-format text` | プレーンテキスト出力 |
+| `--dangerously-skip-permissions` | ファイル操作許可 |
+| `--add-dir <path>` | リポジトリディレクトリをコンテキストに追加 |
+| `--model <name>` | 使用するClaudeモデルの指定 |
+| `--system-prompt <text>` | システムプロンプトの指定 |
+
+### Claudeが使用するツール
+
+フェーズ1およびフェーズ2において、Claude Codeは以下のネイティブツールを使用してリポジトリを解析し、Markdownファイルを生成する。
 
 ```mermaid
 flowchart TD
-    A["All Pages<br/>in Queue"] --> B["Semaphore<br/>Init"]
-    B --> C["WaitGroup<br/>Add"]
-    C --> D["Acquire<br/>Semaphore Slot"]
-    D --> E["Goroutine:<br/>Generate Page"]
-    E --> F["claudeCall"]
-    F --> G{"File<br/>Written?"}
-    G -->|Yes| H["Success"]
-    G -->|No| I{"Retry<br/>< 3?"}
-    I -->|Yes| F
-    I -->|No| J["Log Error"]
-    H --> K["Release<br/>Semaphore"]
-    J --> K
-    K --> L["Signal<br/>WaitGroup"]
-    L --> M{"All Pages<br/>Done?"}
-    M -->|No| D
-    M -->|Yes| N["Results"]
+    CLAUDE[Claude Code プロセス]
+    READ[Read ツール\nファイル読み込み]
+    GREP[Grep ツール\n内容検索]
+    GLOB[Glob ツール\nファイル探索]
+    BASH[Bash ツール\nシェル実行]
+    WRITE[Write ツール\nファイル書き込み]
+
+    CLAUDE --> READ
+    CLAUDE --> GREP
+    CLAUDE --> GLOB
+    CLAUDE --> BASH
+    CLAUDE --> WRITE
 ```
 
-## Core Data Structures
+詳細については[Claude Code Integration](Claude-Code-Integration)を参照すること。
 
-The data flow relies on four key types defined in main.go:
+## 並行処理アーキテクチャ
 
-| Type | Purpose | Key Fields |
-|------|---------|-----------|
-| **WikiPage** | Single page in wiki | ID, Title, Filename, Description, Content |
-| **RepoEntry** | Repository reference | Project (group name), Repo (owner/repo) |
-| **Progress** | Real-time progress tracking | totalItems, doneItems (atomic), current (status map) |
-| **WikiResult** | JSON output structure | Project, Repos, OutputDir, Pages[], TotalPages, Failed, Duration, Status |
+wikigenは二層のセマフォ構造で並行処理を制御する。
 
-See [Code Structure & Components](Code-Structure-Components) for detailed information about these types and related functions.
-
-## Concurrency & Synchronization
-
-wikigen uses Go's standard synchronization primitives for thread-safe concurrent generation:
-
-- **sync.WaitGroup** — Waits for all goroutines to complete
-- **Channel (buffered)** — Implements semaphore to limit concurrent goroutines
-- **sync.atomic.AddInt32** — Thread-safe counter updates for progress tracking
-- **sync.Mutex** — Protects shared maps in Progress struct
-
-Example semaphore implementation (source: main.go:567-617):
+### プロジェクトレベル並行処理
 
 ```go
-// pageParallel = 3 (from -pp flag)
-pageSem := make(chan struct{}, pageParallel)
+sem := make(chan struct{}, parallel)  // -p フラグ値
+
+for _, t := range tasks {
+    wg.Add(1)
+    sem <- struct{}{}
+    go func(t task) {
+        defer wg.Done()
+        defer func() { <-sem }()
+        generateWiki(...)
+    }(t)
+}
+wg.Wait()
+```
+
+Sources: [main.go:1063-1095]()
+
+### ページレベル並行処理
+
+```go
+pageSem := make(chan struct{}, pageParallel)  // -pp フラグ値
 var pageWg sync.WaitGroup
 
 for i := range allPages {
     pageWg.Add(1)
-    pageSem <- struct{}{}    // Acquire semaphore
+    pageSem <- struct{}{}
     go func(idx int) {
         defer pageWg.Done()
-        defer func() { <-pageSem }()  // Release semaphore
-
-        // Generate page...
+        defer func() { <-pageSem }()
+        claudeCall(...)
     }(i)
 }
-pageWg.Wait()  // Wait for all to complete
+pageWg.Wait()
 ```
 
-This design ensures that exactly N pages are generated concurrently, preventing resource exhaustion while maximizing parallelism.
+Sources: [main.go:595-646]()
 
-## Claude Code Integration
+### 並行処理構造図
 
-wikigen invokes Claude Code via the CLI using the `-p` flag, which enables the agentic exploration capabilities (Read, Grep, Glob, Bash tools). Two distinct prompts are used:
+```mermaid
+flowchart TD
+    MAIN[main 関数]
+    SEM_P[プロジェクトセマフォ\nデフォルト: 1]
+    GW1[generateWiki\nプロジェクトA]
+    GW2[generateWiki\nプロジェクトB]
+    SEM_PP1[ページセマフォ\nデフォルト: 3]
+    SEM_PP2[ページセマフォ\nデフォルト: 3]
+    P1[ページ生成\ngoroutine 1]
+    P2[ページ生成\ngoroutine 2]
+    P3[ページ生成\ngoroutine 3]
+    P4[ページ生成\ngoroutine 1]
+    P5[ページ生成\ngoroutine 2]
 
-### 1. Structure Prompt
-
-Sent to Claude Code once per project, with all repository directories added via `--add-dir` flags. The XML system prompt (source: main.go:175-181) enforces raw XML output without markdown wrappers:
-
+    MAIN --> SEM_P
+    SEM_P --> GW1
+    SEM_P --> GW2
+    GW1 --> SEM_PP1
+    GW2 --> SEM_PP2
+    SEM_PP1 --> P1
+    SEM_PP1 --> P2
+    SEM_PP1 --> P3
+    SEM_PP2 --> P4
+    SEM_PP2 --> P5
 ```
-CRITICAL INSTRUCTIONS FOR XML RESPONSES:
-1. Return ONLY the raw XML - no markdown code fences, no backticks, no explanation
-2. Do NOT wrap XML in triple backticks or markdown code blocks
-3. Do NOT add any text before or after the XML
-4. Start directly with the opening XML tag and end with the closing XML tag
-5. Ensure the XML is well-formed and valid
-```
 
-The structure prompt (source: main.go:183-272) instructs Claude Code to:
-- Analyze all repositories thoroughly using Read, Grep, Glob, Bash tools
-- Determine pages based on what actually exists in the codebase
-- Create only pages with substantial code evidence
-- Return results in the specified XML schema
+並行処理の詳細については[Parallel Processing & Performance](Parallel-Processing-Performance)を参照すること。
 
-### 2. Page Prompt
+## エラーハンドリングアーキテクチャ
 
-Sent once per page, with access to all repository directories and a complete list of all other pages for cross-linking. The page prompt (source: main.go:275-361) requires:
-- Reading actual source files, not speculation
-- Extensive use of Mermaid diagrams
-- Source citations with file paths and line numbers
-- Formal technical language
-- Structured sections (introduction, detailed sections, tables, code snippets, related pages)
-
-The Claude CLI invocation (source: main.go:116-142):
+### バリデーション層
 
 ```go
-args := []string{"-p", "--output-format", "text", "--dangerously-skip-permissions"}
-if model != "" {
-    args = append(args, "--model", model)
-}
-for _, dir := range repoDirs {
-    args = append(args, "--add-dir", dir)
-}
-if systemPrompt != "" {
-    args = append(args, "--system-prompt", systemPrompt)
-}
-
-cmd := exec.Command(claudePath, args...)
-cmd.Stdin = strings.NewReader(prompt)
+validRepoPattern := regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
 ```
 
-## Error Handling & Retry Strategy
+`validateRepo()`はリポジトリ形式の正規表現チェック、パストラバーサル検出（`..`）、シェルインジェクション文字のブロック（`;&|`$(){}[]!~`）を行う。
 
-wikigen implements automatic retry logic for failed page generations:
+Sources: [main.go:79-113]()
 
-- **Max Retries**: 3 attempts per page (source: main.go:582)
-- **Failure Detection**: File not written or file size < 200 bytes (source: main.go:601-602)
-- **Error Logging**: Errors appended to `_errors.log` with timestamps (source: main.go:462-469)
-- **Partial Results**: Generated pages are preserved even if some pages fail
+### ページ生成エラー処理
 
-Error log entry example:
+```mermaid
+flowchart TD
+    CALL[claudeCall 実行]
+    ERR{エラー?}
+    LOG_ERR[appendError\n_errors.logに追記]
+    RETRY{リトライ回数\n< 3?}
+    VALIDATE[ファイルサイズ検証\n> 100 bytes?}
+    SUCCESS[status = ok]
+    PLACEHOLDER[プレースホルダー書き込み\nstatus = failed]
 
+    CALL --> ERR
+    ERR -- はい --> LOG_ERR
+    LOG_ERR --> RETRY
+    RETRY -- はい --> CALL
+    RETRY -- いいえ --> PLACEHOLDER
+    ERR -- いいえ --> VALIDATE
+    VALIDATE -- OK --> SUCCESS
+    VALIDATE -- NG --> LOG_ERR
 ```
-[14:23:45] Page 5/20: API-Specification — failed after 3 attempts
-```
 
-The `-retry` flag enables a dedicated retry mode that processes only failed pages without full regeneration (source: main.go:741-877). This is useful for resuming interrupted generation or fixing transient Claude API issues.
+Sources: [main.go:623-641]()
 
-See [Error Handling & Retry Mechanism](Error-Handling-Retry) for complete details.
-
-## Repository Access & Authentication
-
-wikigen supports two authentication mechanisms for git clone:
-
-| Method | When Used | Example |
-|--------|-----------|---------|
-| **SSH** | No PAT provided | Auto-converts HTTPS URL to `git@github.com:owner/repo.git` |
-| **HTTPS + PAT** | PAT provided via `-token` or `GITHUB_TOKEN` env var | Inserts token: `https://token@github.com/owner/repo` |
-
-Git clone uses shallow (`--depth=1 --single-branch`) flags for performance (source: main.go:167). If a repository is already cloned, `git pull --ff-only` updates it instead of re-cloning (source: main.go:148-152).
-
-See [Repository Access & Authentication](Repository-Access-Authentication) for security considerations.
-
-## Input Validation & Security
-
-All repository inputs are validated against security patterns before any git operations:
+### エラーログ
 
 ```go
-var validRepoPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
-
-func validateRepo(repo string) error {
-    if !validRepoPattern.MatchString(repo) {
-        return fmt.Errorf("invalid repo format: %q (expected owner/repo)", repo)
-    }
-    if strings.Contains(repo, "..") {
-        return fmt.Errorf("path traversal detected in repo: %q", repo)
-    }
-    if strings.ContainsAny(repo, ";&|`$(){}[]!~") {
-        return fmt.Errorf("invalid characters in repo: %q", repo)
-    }
-    return nil
+func appendError(dir, msg string) {
+    errFile := filepath.Join(dir, "_errors.log")
+    f, _ := os.OpenFile(errFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+    defer f.Close()
+    fmt.Fprintf(f, "[%s] %s\n", time.Now().Format("15:04:05"), msg)
 }
 ```
 
-This validation (source: main.go:79-92) prevents path traversal attacks and shell injection attacks. In `-local` mode, validation is skipped (source: main.go:482).
+Sources: [main.go:483-491]()
 
-See [Input Validation & Security](Input-Validation-Security) for the complete threat model.
+エラーハンドリングとリトライ機構の詳細については[Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism)を参照すること。
 
-## Output Structure
+## 主要関数一覧
 
-wikigen generates GitHub Wiki-compatible files in a project-specific directory:
+| 関数名 | 行番号 | 役割 |
+|--------|--------|------|
+| `main()` | 916–1113 | CLIエントリーポイント、設定・タスク管理 |
+| `generateWiki()` | 495–667 | 1プロジェクト分のWiki生成オーケストレーション |
+| `claudeCall()` | 137–164 | Claude CLI実行ブリッジ |
+| `parseRepoList()` | 699–725 | リポジトリリスト文字列の解析 |
+| `structurePrompt()` | （プロンプト構築） | フェーズ1用プロンプト生成 |
+| `pagePrompt()` | （プロンプト構築） | フェーズ2用プロンプト生成 |
+| `parsePages()` | 401–479 | XMLレスポンスから`WikiPage`配列を生成 |
+| `cleanXMLResponse()` | （XMLヘルパー） | Markdownフェンス除去 |
+| `appendError()` | 483–491 | `_errors.log`へのエラー追記 |
+| `retryFailedPages()` | 778–912 | 失敗ページの再生成 |
+| `loadEnvFile()` | 729–774 | `.env`ファイルの読み込み |
+| `validateRepo()` | 79–113 | リモートリポジトリの入力検証 |
+| `validateLocalDir()` | （バリデーション） | ローカルディレクトリの検証 |
+| `gitClone()` | 168–192 | リポジトリのクローン / pull |
 
-```
-wiki-output/
-├── project-name/
-│   ├── Home.md                 # Table of contents
-│   ├── _Sidebar.md            # Left sidebar navigation
-│   ├── System-Overview.md
-│   ├── Architecture-Design.md
-│   ├── API-Specification.md
-│   ├── ...other pages...
-│   └── _errors.log            # Error log (if any failures)
-```
+Sources: [main.go:495-912]()
 
-The **Home.md** file is generated from the wiki structure with cross-links to all pages (source: main.go:640-659). The **_Sidebar.md** file enables GitHub Wiki's left navigation (source: main.go:661-666).
+## 補助ファイル生成
 
-For multi-repository projects, a single Home.md lists all source repositories at the top (source: main.go:647-652).
+フェーズ2完了後、`generateWiki()`はGitHub Wiki互換のナビゲーションファイルを生成する。
 
-See [Output Format & Wiki Structure](Output-Format-Wiki-Structure) for file naming conventions and directory layout.
+```mermaid
+flowchart TD
+    PHASE2_DONE[フェーズ2完了]
+    HOME[Home.md\nプロジェクト概要 + ページ一覧]
+    SIDEBAR[_Sidebar.md\nナビゲーションメニュー]
+    ERRORS[_errors.log\n失敗があった場合のみ]
 
-## JSON Output Format
-
-When the `-json` flag is used, wikigen outputs structured results to stdout suitable for CI/CD integration:
-
-```json
-[
-  {
-    "project": "project-name",
-    "repos": ["owner/repo"],
-    "output_dir": "/path/to/wiki-output/project-name",
-    "pages": [
-      {
-        "title": "System Overview",
-        "filename": "System-Overview",
-        "size": 5432,
-        "status": "ok"
-      }
-    ],
-    "total_pages": 15,
-    "failed": 0,
-    "duration": "2m45s",
-    "status": "completed"
-  }
-]
+    PHASE2_DONE --> HOME
+    PHASE2_DONE --> SIDEBAR
+    PHASE2_DONE --> ERRORS
 ```
 
-The **WikiResult** type (source: main.go:96-112) contains all result metadata. See [JSON Output & Structured Results](JSON-Output-Structured-Results) for integration examples.
+Sources: [main.go:669-696]()
 
-## Design Rationale
+出力ファイル構造の詳細については[Output Format & Wiki Structure](Output-Format-Wiki-Structure)を参照すること。
 
-### Why Claude Code Agent instead of RAG/Embedding?
+## 設定と入力処理
 
-wikigen deliberately avoids embedding-based retrieval (RAG). Instead, it provides the entire repository directory to Claude Code using the `--add-dir` flag. This design choice:
+### 設定優先順位
 
-- **Eliminates embedding dependencies** — No Ollama, no vector database, no embedding model
-- **Improves code understanding** — Claude Code agent explores code dynamically using Read, Grep, Glob, Bash
-- **Avoids retrieval gaps** — No risk of important files being missed by RAG ranking
-- **Simplifies deployment** — Single Go binary + Claude CLI, zero infrastructure
+CLIフラグは環境変数・`.env`ファイルよりも優先される。
 
-The Claude Code agent's native tools (Read, Grep, Glob) are more effective at code exploration than pre-computed embeddings.
+```mermaid
+flowchart TD
+    ENV_FILE[.env ファイル]
+    ENV_VAR[環境変数]
+    CLI_FLAG[CLIフラグ]
+    FINAL[最終設定値]
 
-### Why Two Phases?
+    ENV_FILE --> FINAL
+    ENV_VAR --> FINAL
+    CLI_FLAG --> FINAL
 
-The structure-first design provides several benefits:
+    CLI_FLAG -. 最優先 .-> FINAL
+```
 
-1. **Determinism** — All pages are defined upfront; generation is purely data-driven
-2. **Progress Visibility** — User sees page count before generation begins
-3. **Parallelization** — All pages can be generated independently in parallel
-4. **Resumability** — Failed pages can be retried without re-determining structure
-5. **User Control** — Dry-run mode (`-dry-run`) allows preview before generation starts
+Sources: [main.go:917-969]()
 
-### Why Parallel Generation?
+### リポジトリ入力形式
 
-Two-level parallelism (repositories and pages) balances resource usage:
+| 形式 | 例 | 説明 |
+|------|-----|------|
+| リモートリポジトリ | `owner/repo` | GitHubリポジトリ |
+| ローカルディレクトリ | `/path/to/dir` | 絶対パス |
+| ローカルディレクトリ | `./path/to/dir` | 相対パス |
+| グループ化（リモート） | `project:owner/repo` | 複数リポジトリをまとめる |
+| グループ化（ローカル） | `project:/path/to/dir` | ローカルディレクトリのグループ |
 
-- **Repository parallelism** (`-p`): Useful for batch processing many small repos
-- **Page parallelism** (`-pp`): Useful for projects with many pages
-
-The semaphore pattern (buffered channel) prevents unbounded goroutine creation while allowing fine-grained concurrency control.
-
-### Why Atomic Operations for Progress?
-
-The Progress struct uses `atomic.AddInt32` for the done counter (source: main.go:24, 40) to avoid lock contention during high-frequency updates. With `-pp 10`, pages complete 10 at a time; atomic operations are more efficient than mutex protection for simple counters.
-
-## Language & Localization Support
-
-wikigen can generate documentation in 10+ languages via the `-lang` flag. The `languageName()` function (source: main.go:364-376) maps language codes to full names for inclusion in Claude prompts. Supported languages:
-
-- `ja` — Japanese (日本語) [default]
-- `en` — English
-- `zh` — Mandarin Chinese (中文)
-- `zh-tw` — Traditional Chinese (繁體中文)
-- `es` — Spanish (Español)
-- `kr` — Korean (한국어)
-- `vi` — Vietnamese (Tiếng Việt)
-- `pt-br` — Brazilian Portuguese (Português Brasileiro)
-- `fr` — French (Français)
-- `ru` — Russian (Русский)
-
-See [Language Support & Localization](Language-Support-Localization) for details.
-
-## Configuration & Environment
-
-wikigen configuration comes from three sources in order of precedence:
-
-1. **CLI flags** (highest priority)
-2. **Environment variables**
-3. **Default values** (lowest priority)
-
-The `.env` and `.env.local` files are loaded automatically (source: main.go:719-739). See [Configuration & Environment Variables](Configuration-Environment) for complete reference.
+入力形式の詳細については[Input Formats & Repository Configuration](Input-Formats-Repository-Configuration)を参照すること。
 
 ## Related Pages
 
-- [System Overview](System-Overview) — Project purpose, core capabilities, and comparison with alternatives
-- [Installation & Setup](Installation-Setup) — Prerequisites, build instructions, and initial configuration
-- [CLI Usage & Commands](CLI-Usage-Commands) — Complete command reference and usage examples
-- [Code Structure & Components](Code-Structure-Components) — Data types, key functions, and module organization
-- [Claude Code Integration](Claude-Code-Integration) — How wikigen invokes Claude CLI and processes responses
-- [Parallel Processing & Concurrency](Parallel-Processing-Concurrency) — Goroutines, semaphores, and synchronization details
-- [Error Handling & Retry Mechanism](Error-Handling-Retry) — Retry strategy and failure recovery
-- [Repository Access & Authentication](Repository-Access-Authentication) — SSH and PAT authentication methods
-- [Output Format & Wiki Structure](Output-Format-Wiki-Structure) — Generated file structure and format
-- [Configuration & Environment Variables](Configuration-Environment) — Configuration reference and precedence rules
+- [System Overview](System-Overview) — プロジェクトの目的とwikigenの概要
+- [Claude Code Integration](Claude-Code-Integration) — Claude Codeの呼び出し方法とツール連携の詳細
+- [Wiki Generation Processing Flow](Wiki-Generation-Processing-Flow) — 二段階生成処理のプロンプト設計とXMLパース
+- [Parallel Processing & Performance](Parallel-Processing-Performance) — 並行処理設定とパフォーマンスチューニング
+- [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) — エラーハンドリングとリトライ機構の詳細
+- [Output Format & Wiki Structure](Output-Format-Wiki-Structure) — 出力ディレクトリ構造とファイル形式
+- [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) — リポジトリ入力形式とrepos.txtの構文
+- [Configuration & Environment](Configuration-Environment) — 環境変数とCLIフラグの設定方法
+- [Progress Tracking & Output Modes](Progress-Tracking-Output-Modes) — 進捗表示とJSON出力モード

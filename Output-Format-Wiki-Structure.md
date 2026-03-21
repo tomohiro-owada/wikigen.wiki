@@ -1,28 +1,32 @@
 # Output-Format-Wiki-Structure
 
-wikigenが生成する出力ファイルの形式および構造について説明する。本ページでは、GitHub Wikiと互換性を持つ出力ディレクトリのレイアウト、各ファイルの役割と生成ロジック、ファイル命名規則、およびGitHub Wikiへのプッシュ手順を詳述する。出力形式の理解は、生成結果の活用や自動化パイプラインへの統合において不可欠である。本ページは主にリポジトリ `tomohiro-owada/wikigen` のソースコード (`main.go`) に基づいて記述されている。関連情報については [Architecture & Design](Architecture-Design)、[Error Handling & Retry Mechanism](Error-Handling-Retry)、[GitHub Actions Integration](GitHub-Actions-Integration)、[JSON Output & Structured Results](JSON-Output-Structured-Results) を参照されたい。
+wikigen が生成する出力は、GitHub Wiki と完全に互換性のある構造を持つ。本ページでは、出力ディレクトリの構成、各ファイルの役割と内容形式、ファイル命名規則、およびそれらを生成するコードの詳細を解説する。出力フォーマットを理解することで、生成されたWikiをGitHub上のリポジトリWikiとして直接利用したり、スクリプトから結果を処理したりすることが容易になる。
 
-## 出力ディレクトリの構造
+生成処理の概要については [Wiki Generation Processing Flow](Wiki-Generation-Processing-Flow) を、エラー処理の詳細については [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) を、進捗追跡とJSON出力については [Progress Tracking & Output Modes](Progress-Tracking-Output-Modes) を参照のこと。
 
-wikigenは、指定された出力ディレクトリ（デフォルト: `./wiki-output`）の下に、プロジェクト名のサブディレクトリを作成してすべてのWikiファイルを格納する。
+## 出力ディレクトリ構造
 
-### ディレクトリレイアウト
+### ディレクトリ配置
+
+wikigen は、すべての出力ファイルを単一のフラットなディレクトリに格納する。サブディレクトリは作成されない。デフォルトの出力先は `./wiki-output/{projectName}/` であり、`-o` フラグで変更可能である。
 
 ```
 wiki-output/
-└── {project}/
-    ├── Home.md                # ランディングページ（目次）
-    ├── _Sidebar.md            # ナビゲーションサイドバー
-    ├── System-Overview.md     # 個別ページファイル（例）
-    ├── Architecture-Design.md # 個別ページファイル（例）
-    ├── API-Specification.md   # 個別ページファイル（例）
-    ├── ...
-    └── _errors.log            # エラーログ（エラー発生時のみ生成）
+└── {projectName}/
+    ├── Home.md          # ランディングページ（目次）
+    ├── _Sidebar.md      # ナビゲーションサイドバー
+    ├── {PageFilename}.md  # 個別ページ（複数）
+    └── _errors.log      # エラーログ（エラー発生時のみ）
 ```
 
-出力ディレクトリは `generateWiki()` 関数内で `os.MkdirAll()` によって作成される。
+ディレクトリは `os.MkdirAll` によって `0755` のパーミッションで作成される。各ファイルは `os.WriteFile` によって `0644` のパーミッションで書き込まれる。
+
+Sources: [main.go:549-553]()
+
+### ディレクトリ作成コード
 
 ```go
+// Create output directory
 wikiDir, _ := filepath.Abs(filepath.Join(outputDir, projectName))
 if err := os.MkdirAll(wikiDir, 0755); err != nil {
     return result, fmt.Errorf("mkdir: %w", err)
@@ -30,57 +34,56 @@ if err := os.MkdirAll(wikiDir, 0755); err != nil {
 result.OutputDir = wikiDir
 ```
 
-Sources: [main.go:520-524]()
+Sources: [main.go:548-553]()
 
-### 生成フロー図
+## ファイル一覧と役割
+
+### ファイル種別の概要
+
+| ファイル名 | 必須/任意 | 役割 |
+|---|---|---|
+| `Home.md` | 必須 | ランディングページ。プロジェクト名・説明・ページ一覧を表示 |
+| `_Sidebar.md` | 必須 | GitHub Wiki のナビゲーションサイドバー |
+| `{PageFilename}.md` | 必須（複数） | 各Wikiページのコンテンツ |
+| `_errors.log` | 任意 | ページ生成失敗時のエラーログ |
+
+### ファイル書き込みのタイミング
 
 ```mermaid
 flowchart TD
     A[generateWiki 開始] --> B[出力ディレクトリ作成]
     B --> C[Phase 1: 構造決定]
-    C --> D[XML レスポンス解析]
-    D --> E[parsePages 実行]
-    E --> F[writeHomeAndSidebar 実行]
-    F --> G{ドライランモード?}
-    G -->|はい| H[終了]
-    G -->|いいえ| I[Phase 2: ページ生成]
-    I --> J[並列 goroutine 実行]
-    J --> K[個別 .md ファイル書き込み]
-    K --> L{成功?}
-    L -->|いいえ| M[_errors.log に記録]
-    L -->|はい| N[次ページへ]
-    M --> O[フォールバックファイル書き込み]
-    O --> N
-    N --> P[全ページ完了]
-    P --> Q[結果集計]
+    C --> D[XMLパース]
+    D --> E[Home.md 書き込み]
+    E --> F[_Sidebar.md 書き込み]
+    F --> G[Phase 2: ページ生成]
+    G --> H{成功?}
+    H -->|成功| I[PageFilename.md 書き込み]
+    H -->|失敗| J[_errors.log 追記]
+    J --> K[フォールバックコンテンツ書き込み]
+    I --> L[全ページ完了]
+    K --> L
 ```
 
-## 特殊ファイル
+Sources: [main.go:576-641]()
 
-### Home.md（目次ページ）
+## Home.md — ランディングページ
 
-`Home.md` はGitHub Wikiのランディングページとして機能する。`writeHomeAndSidebar()` 関数によって、Phase 1（構造決定）の完了直後に生成される。
+### 構造と内容
 
-**生成内容の構造:**
+`Home.md` はWikiのトップページとして機能し、プロジェクトの概要とすべてのページへのリンクを提供する。`writeHomeAndSidebar()` 関数によって Phase 1（構造決定）完了直後に書き込まれる。
 
-```markdown
-# {projectName}
+**Home.md の構成要素：**
 
-{description}
+| セクション | 内容 | 条件 |
+|---|---|---|
+| `# {projectName}` | プロジェクト名の見出し | 常に出力 |
+| 説明文 | XMLの `<description>` タグから抽出 | 存在する場合のみ |
+| `## Repositories` | リポジトリ一覧 | 複数リポジトリの場合のみ |
+| `Generated: {timestamp}` | 生成日時 (`2006-01-02 15:04:05` 形式) | 常に出力 |
+| `## Pages` | ページ一覧（タイトル・説明付きリンク） | 常に出力 |
 
-## Repositories      ← マルチリポジトリの場合のみ出力
-
-- owner/repo1
-- owner/repo2
-
-Generated: 2024-01-01 12:00:00
-
-## Pages
-
-- [Page Title](Page-Filename) — ページの説明文
-```
-
-**実装コード:**
+### Home.md 生成コード
 
 ```go
 func writeHomeAndSidebar(wikiDir, projectName, structureContent string, allPages []WikiPage, repos []string) {
@@ -105,35 +108,48 @@ func writeHomeAndSidebar(wikiDir, projectName, structureContent string, allPages
     os.WriteFile(filepath.Join(wikiDir, "Home.md"), []byte(home.String()), 0644)
 ```
 
-Sources: [main.go:640-659]()
+Sources: [main.go:669-688]()
 
-**Home.md の各要素:**
+### Home.md の出力例
 
-| 要素 | 内容 | 条件 |
-|------|------|------|
-| H1 見出し | プロジェクト名 | 常に出力 |
-| 説明文 | XMLの `<description>` タグから抽出 | 説明文が存在する場合 |
-| Repositories セクション | リポジトリ一覧 | マルチリポジトリ時のみ |
-| 生成日時 | `2006-01-02 15:04:05` 形式 | 常に出力 |
-| Pages セクション | 全ページへのリンクと説明 | 常に出力 |
+```markdown
+# my-project
 
-### _Sidebar.md（ナビゲーションサイドバー）
+このプロジェクトはAPIサーバーとフロントエンドで構成されます。
 
-`_Sidebar.md` はGitHub Wikiのサイドバーとして自動的に表示される特殊ファイルである。`writeHomeAndSidebar()` 関数内で `Home.md` に続いて生成される。
+## Repositories
 
-**生成内容の構造:**
+- owner/api-server
+- owner/frontend
+
+Generated: 2024-01-15 10:30:00
+
+## Pages
+
+- [System Overview](System-Overview) — システム全体の概要と主要コンポーネント
+- [API Reference](API-Reference) — REST APIエンドポイントの詳細
+- [Configuration](Configuration) — 設定ファイルとオプション
+```
+
+## _Sidebar.md — ナビゲーションサイドバー
+
+### 役割と構造
+
+`_Sidebar.md` は GitHub Wiki の特別なファイルであり、すべてのページで共通して表示されるサイドバーナビゲーションを定義する。`Home.md` と同じ `writeHomeAndSidebar()` 関数内で同時に生成される。
+
+**_Sidebar.md の構成：**
 
 ```markdown
 **[Home](Home)**
 
 ---
 
-- [System Overview](System-Overview)
-- [Architecture & Design](Architecture-Design)
-- [API Specification](API-Specification)
+- [PageTitle1](PageFilename1)
+- [PageTitle2](PageFilename2)
+- [PageTitle3](PageFilename3)
 ```
 
-**実装コード:**
+### _Sidebar.md 生成コード
 
 ```go
 var sidebar strings.Builder
@@ -144,21 +160,150 @@ for _, page := range allPages {
 os.WriteFile(filepath.Join(wikiDir, "_Sidebar.md"), []byte(sidebar.String()), 0644)
 ```
 
-Sources: [main.go:661-666]()
+Sources: [main.go:690-695]()
 
-**_Sidebar.md の各要素:**
+### GitHub Wiki でのサイドバー表示
 
-| 要素 | 内容 |
-|------|------|
-| ホームリンク | 太字形式 `**[Home](Home)**` |
-| 区切り線 | `---`（水平線） |
-| ページリンク一覧 | 箇条書き形式、全ページ分 |
+```mermaid
+flowchart TD
+    A[GitHub Wiki ページ] --> B[本文コンテンツ]
+    A --> C[_Sidebar.md]
+    C --> D[Home リンク]
+    C --> E[ページ1リンク]
+    C --> F[ページ2リンク]
+    C --> G[ページ N リンク]
+```
 
-### _errors.log（エラーログ）
+`_Sidebar.md` の先頭アンダースコアは GitHub Wiki の慣例であり、ナビゲーション要素として認識される。
 
-`_errors.log` はページ生成が失敗した場合にのみ作成される。エラーが一件も発生しなければ、このファイルは生成されない。
+## 個別ページファイル — {PageFilename}.md
 
-**生成ロジック:**
+### ファイル生成プロセス
+
+個別ページファイルは Phase 2 において Claude Code によって生成される。各ページは並行して処理され、最大3回のリトライが実施される。
+
+```go
+filename := filepath.Join(wikiDir, page.Filename+".md")
+maxRetries := 3
+var success bool
+
+for attempt := 1; attempt <= maxRetries; attempt++ {
+    os.Remove(filename)
+    _, err := claudeCall(claudePath, model, repoDirs, "", pagePrompt(*page, allPages, projectName, repos, language), wikiDir)
+    if err != nil {
+        continue
+    }
+    written, readErr := os.ReadFile(filename)
+    if readErr == nil && len(written) > 100 {
+        page.Content = string(written)
+        success = true
+        break
+    }
+}
+```
+
+Sources: [main.go:610-636]()
+
+### 成功判定基準
+
+ページの成功・失敗は最終的に以下の基準で判定される：
+
+```go
+fileInfo, err := os.Stat(filepath.Join(wikiDir, p.Filename+".md"))
+if err != nil || fileInfo.Size() < 200 {
+    result.Pages[i].Status = "failed"
+} else {
+    result.Pages[i].Status = "ok"
+    result.Pages[i].Size = int(fileInfo.Size())
+}
+```
+
+**生成中の判定：** ファイルサイズが100バイト以上であれば成功とみなす（`len(written) > 100`）。
+**最終判定：** 全ページ完了後、ファイルサイズが200バイト未満であれば失敗とみなす（`fileInfo.Size() < 200`）。
+
+Sources: [main.go:650-659]()
+
+### フォールバックコンテンツ
+
+すべてのリトライが失敗した場合、以下のフォールバックコンテンツが書き込まれる：
+
+```go
+os.WriteFile(filename, []byte(fmt.Sprintf(
+    "# %s\n\n*Content generation failed after %d attempts*\n",
+    page.Title, maxRetries,
+)), 0644)
+```
+
+Sources: [main.go:640]()
+
+## ファイル命名規則
+
+### titleToFilename() 関数
+
+ページのファイル名は `titleToFilename()` 関数によってタイトルから生成される。XMLレスポンス中に `<filename>` タグが存在する場合はその値が使用され、存在しない場合はタイトルから自動生成される。
+
+```go
+func titleToFilename(title string) string {
+    replacer := strings.NewReplacer(
+        " ", "-", "/", "-", "\\", "-", ":", "-", "*", "", "?", "",
+        "\"", "", "<", "", ">", "", "|", "", "（", "-", "）", "",
+        "・", "-", "　", "-",
+    )
+    return replacer.Replace(title)
+}
+```
+
+Sources: [main.go:472-479]()
+
+### 文字変換ルール
+
+| 入力文字 | 出力 | 説明 |
+|---|---|---|
+| ` `（半角スペース） | `-` | ハイフンに変換 |
+| `/` | `-` | スラッシュをハイフンに変換 |
+| `\` | `-` | バックスラッシュをハイフンに変換 |
+| `:` | `-` | コロンをハイフンに変換 |
+| `*` | （削除） | アスタリスクを除去 |
+| `?` | （削除） | 疑問符を除去 |
+| `"` | （削除） | 引用符を除去 |
+| `<` | （削除） | 小なり記号を除去 |
+| `>` | （削除） | 大なり記号を除去 |
+| `\|` | （削除） | パイプ記号を除去 |
+| `（` | `-` | 全角開き括弧をハイフンに変換 |
+| `）` | （削除） | 全角閉じ括弧を除去 |
+| `・` | `-` | 中点をハイフンに変換 |
+| `　`（全角スペース） | `-` | 全角スペースをハイフンに変換 |
+
+### ファイル名変換例
+
+| タイトル | 生成されるファイル名 |
+|---|---|
+| `System Overview` | `System-Overview.md` |
+| `API Reference: v2` | `API-Reference--v2.md` |
+| `設定・オプション` | `設定-オプション.md` |
+| `Input/Output Format` | `Input-Output-Format.md` |
+
+### ファイル名の格納と利用
+
+`WikiPage` 構造体の `Filename` フィールドには `.md` 拡張子を含まない形でファイル名が格納される。実際にファイルを書き込む際に `.md` 拡張子が付与される。
+
+```go
+type WikiPage struct {
+    ID          string
+    Title       string
+    Filename    string  // .md 拡張子なし
+    Description string
+    Content     string
+}
+```
+
+Sources: [main.go:62-68]()
+
+## _errors.log — エラーログ
+
+### ファイル仕様
+
+`_errors.log` はページ生成が失敗した場合にのみ作成される。`os.O_CREATE|os.O_WRONLY|os.O_APPEND` フラグで開かれるため、実行のたびに追記される形式をとる。
 
 ```go
 func appendError(dir, msg string) {
@@ -172,148 +317,36 @@ func appendError(dir, msg string) {
 }
 ```
 
-Sources: [main.go:462-470]()
+Sources: [main.go:483-491]()
 
-**エラーログの記録タイミング:**
+### ログフォーマット
 
-```go
-appendError(wikiDir, fmt.Sprintf("Page %d/%d: %s — failed after %d attempts", idx+1, len(allPages), page.Title, maxRetries))
-```
-
-Sources: [main.go:610]()
-
-**エラーログのフォーマット:**
+各エントリは以下の形式で記録される：
 
 ```
-[15:04:05] Page 3/12: API Specification — failed after 3 attempts
-[15:08:22] Page 7/12: Data Model — failed after 3 attempts
+[HH:MM:SS] エラーメッセージ
 ```
 
-| 要素 | 説明 |
-|------|------|
-| タイムスタンプ | `[HH:MM:SS]` 形式 |
-| ページ番号 | `Page N/M` (現在/合計) |
-| ページタイトル | 失敗したページの名前 |
-| 試行回数 | `failed after N attempts` |
-| 書き込みモード | 追記 (`O_APPEND`) — 複数回実行で蓄積 |
-
-エラーログの詳細な活用方法については [Error Handling & Retry Mechanism](Error-Handling-Retry) を参照されたい。
-
-## 個別ページファイル
-
-### ファイル生成の仕組み
-
-個別ページのMarkdownファイルは、Claude CLIが `wikiDir` をワーキングディレクトリとして実行された際に直接書き込む。wikigenは生成後にファイルの存在とサイズを検証する。
-
-```go
-filename := filepath.Join(wikiDir, page.Filename+".md")
-
-// Claude CLI 実行後の検証
-written, readErr := os.ReadFile(filename)
-if readErr == nil && len(written) > 100 {
-    page.Content = string(written)
-    success = true
-    break
-}
-```
-
-Sources: [main.go:581-606]()
-
-最終的なステータス判定では、ファイルサイズが200バイト未満の場合も失敗扱いとなる。
-
-```go
-fileInfo, err := os.Stat(filepath.Join(wikiDir, p.Filename+".md"))
-if err != nil || fileInfo.Size() < 200 {
-    result.Pages[i].Status = "failed"
-```
-
-Sources: [main.go:622-624]()
-
-### 生成失敗時のフォールバック
-
-ページ生成が最大リトライ回数（3回）を超えて失敗した場合、エラーメッセージを含むフォールバックファイルが書き込まれる。
-
-```go
-os.WriteFile(filename, []byte(fmt.Sprintf("# %s\n\n*Content generation failed after %d attempts*\n", page.Title, maxRetries)), 0644)
-```
-
-Sources: [main.go:611]()
-
-## ファイル命名規則
-
-### titleToFilename 関数
-
-ページタイトルからファイル名への変換は `titleToFilename()` 関数が担当する。XMLで `<filename>` タグが省略された場合、自動的にタイトルから生成される。
-
-```go
-func titleToFilename(title string) string {
-    replacer := strings.NewReplacer(
-        " ", "-", "/", "-", "\\", "-", ":", "-", "*", "", "?", "",
-        "\"", "", "<", "", ">", "", "|", "", "（", "-", "）", "",
-        "・", "-", "　", "-",
-    )
-    return replacer.Replace(title)
-}
-```
-
-Sources: [main.go:451-458]()
-
-自動生成の条件:
-
-```go
-if filename == "" && title != "" {
-    filename = titleToFilename(title)
-}
-```
-
-Sources: [main.go:417-419]()
-
-### 変換ルール一覧
-
-| 入力文字 | 変換後 | 説明 |
-|---------|--------|------|
-| ` `（半角スペース） | `-` | 最も一般的な変換 |
-| `/`（スラッシュ） | `-` | パス区切り文字の置換 |
-| `\`（バックスラッシュ） | `-` | Windowsパス区切りの置換 |
-| `:`（コロン） | `-` | プロトコル記号の置換 |
-| `*`（アスタリスク） | 削除 | ワイルドカード文字の除去 |
-| `?`（クエスチョン） | 削除 | クエリ文字の除去 |
-| `"`（ダブルクォート） | 削除 | 引用符の除去 |
-| `<`（小なり） | 削除 | HTMLタグ文字の除去 |
-| `>`（大なり） | 削除 | HTMLタグ文字の除去 |
-| `\|`（パイプ） | 削除 | シェル特殊文字の除去 |
-| `（`（全角開き括弧） | `-` | 日本語文字の置換 |
-| `）`（全角閉じ括弧） | 削除 | 日本語文字の除去 |
-| `・`（中点） | `-` | 日本語区切りの置換 |
-| `　`（全角スペース） | `-` | 全角スペースの置換 |
-
-### 変換例
+**記録される内容の例：**
 
 ```
-"API Specification"        → "API-Specification"
-"System/Architecture"      → "System-Architecture"
-"Data Model: v2"           → "Data-Model--v2"
-"セキュリティ・設計"         → "セキュリティ-設計"
-"エラー処理（詳細）"         → "エラー処理-詳細"
+[10:30:45] Page 3/10: API Reference — failed after 3 attempts
+[10:35:12] Page 7/10: Configuration Guide — failed after 3 attempts
 ```
 
-### リンク形式
+エラーメッセージは `fmt.Sprintf("Page %d/%d: %s — failed after %d attempts", idx+1, len(allPages), page.Title, maxRetries)` によって生成される。
 
-生成されたMarkdownファイル内のリンクは `.md` 拡張子を含まない。これはGitHub WikiがURLからファイル名を解決する際に拡張子を自動補完するためである。
+Sources: [main.go:639]()
 
-```markdown
-<!-- 正しい形式 -->
-[API Specification](API-Specification)
+### エラーログの存在確認
 
-<!-- 誤った形式（GitHub Wikiでは動作しない）-->
-[API Specification](API-Specification.md)
-```
+`_errors.log` が存在する場合、Wikiの生成中に少なくとも1件のページ生成失敗があったことを示す。リトライモード (`--retry`) を使用することで、失敗したページのみを再生成できる。詳細は [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) を参照のこと。
 
-## XMLからのページ解析
+## XMLパースとページ構造
 
-### parsePages 関数
+### parsePages() 関数
 
-Claudeが生成するXML構造体からページ定義を解析する関数である。
+Claude Code が生成するXML構造から `parsePages()` 関数がページ情報を抽出する。
 
 ```go
 func parsePages(xml string) []WikiPage {
@@ -324,8 +357,7 @@ func parsePages(xml string) []WikiPage {
         if pageStart == -1 {
             break
         }
-        remaining = remaining[pageStart:]
-
+        // id属性の抽出
         idStart := strings.Index(remaining, "\"") + 1
         idEnd := strings.Index(remaining[idStart:], "\"") + idStart
         id := remaining[idStart:idEnd]
@@ -337,189 +369,182 @@ func parsePages(xml string) []WikiPage {
         if filename == "" && title != "" {
             filename = titleToFilename(title)
         }
-
-        if title != "" {
-            pages = append(pages, WikiPage{
-                ID: id, Title: title, Filename: filename, Description: desc,
-            })
-        }
-
-        pageEnd := strings.Index(remaining, "</page>")
-        if pageEnd == -1 {
-            break
-        }
-        remaining = remaining[pageEnd+7:]
+        // ...
     }
     return pages
 }
 ```
 
-Sources: [main.go:399-434]()
+Sources: [main.go:420-455]()
 
-### WikiPage データ構造
+### XML入力の期待される形式
+
+```xml
+<wiki_structure>
+  <description>プロジェクトの説明</description>
+  <page id="1">
+    <title>System Overview</title>
+    <filename>System-Overview</filename>
+    <description>システム全体の概要と主要コンポーネント</description>
+  </page>
+  <page id="2">
+    <title>API Reference</title>
+    <filename>API-Reference</filename>
+    <description>REST APIエンドポイントの詳細</description>
+  </page>
+</wiki_structure>
+```
+
+`<filename>` タグが省略された場合、`<title>` の値が `titleToFilename()` によって変換される。
+
+## データ構造
+
+### WikiResult 構造体
+
+生成結果全体を表す構造体。JSON出力モードではこの構造体がシリアライズされる。
 
 ```go
-type WikiPage struct {
-    ID          string
-    Title       string
-    Filename    string
-    Description string
-    Content     string
+type WikiResult struct {
+    Project    string           `json:"project"`
+    Repos      []string         `json:"repos"`
+    OutputDir  string           `json:"output_dir"`
+    Pages      []WikiPageResult `json:"pages"`
+    TotalPages int              `json:"total_pages"`
+    Failed     int              `json:"failed"`
+    Duration   string           `json:"duration"`
+    Status     string           `json:"status"`
 }
 ```
 
-Sources: [main.go:62-68]()
+Sources: [main.go:117-126]()
 
-### XMLレスポンスのクリーニング
+### WikiPageResult 構造体
 
-Claudeからの出力にMarkdownコードフェンスや思考タグが含まれる場合、`cleanXMLResponse()` によって除去される。
+各ページの生成結果を表す構造体。
 
 ```go
-func cleanXMLResponse(content string) string {
-    content = strings.TrimSpace(content)
-    if strings.HasPrefix(content, "```") {
-        if idx := strings.Index(content, "\n"); idx != -1 {
-            content = content[idx+1:]
-        }
-        if idx := strings.LastIndex(content, "```"); idx != -1 {
-            content = content[:idx]
-        }
-        content = strings.TrimSpace(content)
-    }
-    if idx := strings.LastIndex(content, "</wiki_structure>"); idx != -1 {
-        content = content[:idx+len("</wiki_structure>")]
-    }
-    content = strings.ReplaceAll(content, "/no_think", "")
-    content = strings.ReplaceAll(content, "/think", "")
-    return content
+type WikiPageResult struct {
+    Title    string `json:"title"`
+    Filename string `json:"filename"`
+    Size     int    `json:"size"`
+    Status   string `json:"status"`
 }
 ```
 
-Sources: [main.go:380-397]()
+`Status` フィールドは `"pending"` → `"ok"` または `"failed"` と遷移する。`Size` はファイルサイズ（バイト数）であり、失敗した場合は `0` となる。
 
-## GitHub Wikiへのプッシュ
+Sources: [main.go:128-133]()
 
-### 手動プッシュ手順
+### データ構造の関係
 
-生成された出力ディレクトリはGitHub Wikiリポジトリに直接コピーして使用できる。
-
-```bash
-# 1. Wiki リポジトリをクローン
-git clone git@github.com:{owner}/{repo}.wiki.git
-
-# 2. 生成ファイルをコピー
-cp -r wiki-output/{project}/* {repo}.wiki/
-
-# 3. コミットしてプッシュ
-cd {repo}.wiki
-git add -A
-git commit -m "Update wiki"
-git push
-```
-
-### GitHub Actions による自動プッシュ
-
-`.github/workflows/wiki.yml` に定義された自動化ワークフローでは、以下の手順でWikiが更新される。
-
-```yaml
-- name: Push to wiki
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  run: |
-    git clone https://x-access-token:${GITHUB_TOKEN}@github.com/tomohiro-owada/wikigen.wiki.git wiki-repo 2>/dev/null || {
-      echo "::warning::Wiki not initialized. Enable Wiki in repo settings and create an initial page."
-      exit 0
+```mermaid
+classDiagram
+    class WikiResult {
+        +string Project
+        +[]string Repos
+        +string OutputDir
+        +[]WikiPageResult Pages
+        +int TotalPages
+        +int Failed
+        +string Duration
+        +string Status
     }
-    cp -r wiki-output/wikigen/* wiki-repo/
-    cd wiki-repo
-    git config user.name "github-actions[bot]"
-    git config user.email "github-actions[bot]@users.noreply.github.com"
-    git add -A
-    if git diff --staged --quiet; then
-      echo "No wiki changes"
-    else
-      git commit -m "Update wiki ($(date -u +%Y-%m-%d))"
-      git push
-    fi
+    class WikiPageResult {
+        +string Title
+        +string Filename
+        +int Size
+        +string Status
+    }
+    class WikiPage {
+        +string ID
+        +string Title
+        +string Filename
+        +string Description
+        +string Content
+    }
+    WikiResult "1" --> "*" WikiPageResult : contains
+    WikiPage --> WikiPageResult : converted to
 ```
 
-Sources: [.github/workflows/wiki.yml:48-67]()
-
-### プッシュフローの図
+## 出力ファイル生成フロー
 
 ```mermaid
 sequenceDiagram
-    participant W as wiki.yml
-    participant G as GitHub Actions
-    participant WR as wiki.git リポジトリ
-    participant GW as GitHub Wiki UI
+    participant GW as generateWiki
+    participant FS as ファイルシステム
+    participant CC as Claude Code
+    participant WHS as writeHomeAndSidebar
 
-    W->>G: push トリガー (main ブランチ)
-    G->>G: wikigen ビルド
-    G->>G: wikigen 実行
-    G->>G: wiki-output/ 生成
-    G->>WR: git clone .wiki.git
-    G->>WR: cp -r wiki-output/wikigen/*
-    G->>WR: git add -A
-    G->>WR: git commit -m "Update wiki"
-    G->>WR: git push
-    WR->>GW: 自動反映
+    GW->>FS: MkdirAll(wikiDir, 0755)
+    GW->>CC: claudeCall(structurePrompt)
+    CC-->>GW: XML構造レスポンス
+    GW->>GW: parsePages(xml)
+    GW->>WHS: writeHomeAndSidebar(pages)
+    WHS->>FS: WriteFile("Home.md", 0644)
+    WHS->>FS: WriteFile("_Sidebar.md", 0644)
+    loop 各ページ（並行）
+        GW->>CC: claudeCall(pagePrompt)
+        CC->>FS: WriteFile("{Filename}.md", 0644)
+        GW->>FS: ReadFile("{Filename}.md")
+        alt サイズ < 100バイト
+            GW->>FS: appendError("_errors.log")
+            GW->>FS: WriteFile("{Filename}.md", フォールバック)
+        end
+    end
 ```
 
-### GitHub Wiki の特殊ファイルの扱い
+Sources: [main.go:555-665]()
 
-GitHub Wikiでは以下のファイルが特別な意味を持つ。
+## ドライランモードでの出力
 
-| ファイル名 | GitHub Wikiでの役割 |
-|-----------|---------------------|
-| `Home.md` | Wikiのトップページ（ルートURL `/wiki` で表示） |
-| `_Sidebar.md` | 全ページに共通表示されるサイドバーナビゲーション |
-| `_Footer.md` | 全ページ下部に表示されるフッター（wikigenは生成しない） |
+`--dry-run` フラグが指定された場合、Phase 1（構造決定）のみが実行される。`Home.md` と `_Sidebar.md` は書き込まれるが、個別ページファイルは生成されない。
 
-wikigenが生成する `Home.md` と `_Sidebar.md` は、これらのGitHub WikiのURLルールに準拠している。
-
-## 出力の全体フロー
-
-```mermaid
-flowchart TD
-    A[XML 構造レスポンス] --> B[cleanXMLResponse]
-    B --> C[parsePages]
-    C --> D[WikiPage 配列]
-    D --> E[writeHomeAndSidebar]
-    E --> F[Home.md 書き込み]
-    E --> G[_Sidebar.md 書き込み]
-    D --> H[並列ページ生成ループ]
-    H --> I[claudeCall 実行]
-    I --> J{ファイル検証}
-    J -->|成功 size>100| K[個別 .md ファイル完成]
-    J -->|失敗| L{リトライ < 3?}
-    L -->|はい| I
-    L -->|いいえ| M[appendError]
-    M --> N[フォールバック .md 書き込み]
-    K --> O[ステータス集計]
-    N --> O
-    O --> P[WikiResult 生成]
-    P --> Q{JSON フラグ?}
-    Q -->|はい| R[JSON 出力]
-    Q -->|いいえ| S[標準出力]
+```go
+if dryRun {
+    result.Status = "dry-run"
+    fmt.Fprintf(os.Stderr, "\n[%s] Dry run: %d pages planned in %s/\n",
+        projectName, len(allPages), wikiDir)
+    progress.done(projectName)
+    return result, nil
+}
 ```
 
-## 出力ファイルのサマリー
+Sources: [main.go:587-592]()
 
-| ファイル | 生成タイミング | 生成元 | 失敗時の挙動 |
-|---------|--------------|--------|------------|
-| `Home.md` | Phase 1 完了直後 | `writeHomeAndSidebar()` | エラーを無視 |
-| `_Sidebar.md` | Phase 1 完了直後 | `writeHomeAndSidebar()` | エラーを無視 |
-| `{Filename}.md` | Phase 2（並列） | Claude CLI | フォールバックファイル生成 |
-| `_errors.log` | ページ生成失敗時 | `appendError()` | 追記モードで蓄積 |
+**ドライランモードでの出力ファイル：**
+
+```
+wiki-output/
+└── {projectName}/
+    ├── Home.md       ← 生成される（ページ一覧付き）
+    └── _Sidebar.md   ← 生成される
+    # 個別ページファイルは生成されない
+```
+
+## GitHub Wiki との互換性
+
+### GitHub Wiki のファイル構造要件
+
+GitHub Wiki は以下のファイル名規則を持つ：
+
+| ファイル名 | GitHub Wiki での役割 |
+|---|---|
+| `Home.md` | トップページ（`/wiki` でアクセス） |
+| `_Sidebar.md` | 全ページ共通のサイドバー |
+| `{PageName}.md` | 個別ページ（`/wiki/{PageName}` でアクセス） |
+| `_Footer.md` | 全ページ共通のフッター（wikigen は生成しない） |
+
+wikigen の出力はこの規則に完全に準拠しており、生成されたファイルをGitHub Wikiリポジトリに直接プッシュして使用できる。
+
+### GitHub Actions との連携
+
+CI/CDパイプラインで wikigen を実行し、生成されたファイルをGitHub Wikiにデプロイする方法については [Build & Deployment](Build-Deployment) を参照のこと。
 
 ## 関連ページ
 
-- [Architecture & Design](Architecture-Design) — 二フェーズアーキテクチャと全体ワークフローの詳細
-- [Error Handling & Retry Mechanism](Error-Handling-Retry) — _errors.log の活用と -retry フラグによる再生成
-- [GitHub Actions Integration](GitHub-Actions-Integration) — wiki.yml による自動化とGitHub Wikiへのデプロイ
-- [JSON Output & Structured Results](JSON-Output-Structured-Results) — WikiResult 構造体とJSONフォーマット出力
-- [Dry-Run Mode & Structure Preview](Dry-Run-Mode-Structure-Preview) — ドライランモードによる構造プレビュー
-- [Claude Code Integration](Claude-Code-Integration) — Claude CLIの呼び出しとファイル書き込みの仕組み
-- [Parallel Processing & Concurrency](Parallel-Processing-Concurrency) — ページ生成の並列処理の詳細
-- [Multi-Repository Wiki Generation](Multi-Repository-Wiki-Generation) — マルチリポジトリ対応とプロジェクトグループ化
+- [Wiki Generation Processing Flow](Wiki-Generation-Processing-Flow) — 二段階生成プロセスとプロンプトエンジニアリングの詳細
+- [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) — `_errors.log` の活用方法とリトライモードの詳細
+- [Progress Tracking & Output Modes](Progress-Tracking-Output-Modes) — JSON出力モードと `WikiResult` 構造体の活用
+- [Architecture & Design](Architecture-Design) — 全体アーキテクチャと生成パイプラインの概要
+- [CLI Usage & Commands](CLI-Usage-Commands) — 出力ディレクトリ指定やドライランフラグの使用方法
+- [Multi-Repository Wiki Support](Multi-Repository-Wiki-Support) — 複数リポジトリを単一Wikiに統合する際の出力構造

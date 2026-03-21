@@ -1,192 +1,235 @@
 # System Overview
 
-wikigen is a command-line utility that generates comprehensive GitHub Wiki documentation directly from source code repositories. The tool leverages Claude Code's native tool capabilities (Read, Grep, Glob, and Bash) to analyze repositories and automatically produce structured, factual documentation without requiring embedding infrastructure, Docker containers, or language models infrastructure beyond the Claude CLI.
+wikigen is a single-binary CLI tool that automatically generates GitHub Wiki documentation from source code repositories using Claude Code. It orchestrates a two-phase generation process: determining the optimal wiki structure through AI analysis, then generating individual pages in parallel. The tool requires no Docker, Ollama, embedding infrastructure, or additional services—only Go, git, and the Claude CLI.
 
-## Project Purpose
+## Project Purpose and Motivation
 
-wikigen addresses the challenge of maintaining up-to-date technical documentation in rapidly evolving codebases. It automates the generation of Wikipedia-style documentation from the actual source code, ensuring documentation accuracy and reducing the manual effort required to keep specifications synchronized with implementation. The tool generates GitHub Wiki-compatible output that can be directly pushed to repository wiki repositories, enabling seamless documentation integration into the development workflow.
+The wikigen project addresses a fundamental challenge in software documentation: keeping technical documentation synchronized with rapidly evolving source code. Traditional documentation generators either require manual updates or produce low-quality output without deep code understanding. wikigen leverages Claude Code's native tool use (Read, Grep, Glob, Bash) to give an AI agent direct access to repository source files, enabling it to generate contextually accurate, code-grounded documentation without intermediate representation layers like embeddings or retrieval-augmented generation (RAG).
 
-This page covers the overall design philosophy, technical architecture, core capabilities, and positioning relative to alternative approaches. For implementation details, see [Architecture & Design](Architecture-Design) and [Code Structure & Components](Code-Structure-Components).
+The project was inspired by [DeepWiki-Open](https://github.com/AsyncFuncAI/deepwiki-open), an AI-powered wiki generator using RAG and embedding. wikigen replaces that approach with Claude Code's direct source access, eliminating external infrastructure dependencies.
 
-## Core Capabilities
+## How wikigen Differs from Other Documentation Tools
 
-wikigen provides the following capabilities:
+| Aspect | wikigen | Traditional Generators | RAG-Based Generators |
+|--------|---------|----------------------|----------------------|
+| **Source Access** | Direct via Claude Code tools | Parse and index code | Embedded vectors + retrieval |
+| **Infrastructure** | Single binary | Multiple components | Docker, Ollama, vector DB |
+| **Accuracy** | Full source visibility | Limited to parsers | Lossy (context length limits) |
+| **Cost** | Claude API calls | Build time | Infrastructure + API |
+| **Customization** | Via prompts and language flag | Via config files | Via RAG tuning |
+| **Speed** | Parallel processing | Sequential | Parallel retrieval |
 
-- **Single-Repository Generation**: Analyzes individual repositories and generates focused documentation
-- **Multi-Repository Projects**: Combines documentation from multiple repositories into unified wikis with cross-repository architecture pages
-- **Parallel Processing**: Generates multiple wikis concurrently with repository-level and page-level parallelism (see [Parallel Processing & Concurrency](Parallel-Processing-Concurrency))
-- **Dry-Run Preview**: Determines wiki structure without generating page content for validation
-- **Automatic Retry**: Implements up to 3 automatic retries for failed page generation with selective retry-only mode
-- **Structured Output**: Produces JSON output for programmatic integration with CI/CD pipelines
-- **Multi-Language Support**: Generates documentation in 10 languages including English, Japanese, Spanish, Korean, and others
-- **GitHub Actions Integration**: Automatically regenerates documentation on source code pushes via workflow integration
+wikigen's distinguishing feature is **source-grounded generation**: every wiki page is written by Claude Code with full access to the actual repository code, eliminating hallucinations and ensuring factual accuracy.
 
-Sources: main.go:474-638, main.go:743-877, main.go:881-1069
+## Technical Stack
 
-## Technology Stack
-
-### Core Technologies
-
-wikigen is built as a single Go binary with minimal external dependencies:
-
-- **Go 1.22+**: Provides cross-platform compilation, goroutine-based concurrency, and standard library utilities for file operations and process management
-- **Claude Code CLI**: Delivers AI-powered code analysis through the `claude -p` command interface, providing native tool access (Read, Grep, Glob, Bash)
-- **Git**: Handles repository cloning and authentication via SSH keys or Personal Access Tokens (PATs)
-- **GitHub Wiki Format**: Generates Markdown files compatible with GitHub's wiki rendering system
-
-### Architectural Components
-
-The system operates within a two-phase architecture:
-
-1. **Structure Determination Phase**: Claude analyzes the repository and generates XML describing the wiki structure (page list, descriptions, relationships)
-2. **Parallel Page Generation Phase**: Individual pages are generated concurrently with automatic retry on failure
-
-Sources: main.go:116-143, main.go:183-273, main.go:474-638
-
-## Design Philosophy
-
-wikigen replaces traditional Retrieval-Augmented Generation (RAG) approaches with direct code access through Claude Code's tool capabilities. This design eliminates infrastructure complexity while maintaining documentation quality through comprehensive code exploration.
+wikigen is implemented in **Go 1.22+** with minimal dependencies:
 
 ```
-Traditional RAG Approach:
-  Repository → [Clone] → [Embedding] → [Vector DB]
-                                           ↓
-                                      [Search] → [LLM] → Documentation
-
-wikigen Approach:
-  Repository → [Clone] → [Claude -p with Tools] → Documentation
-                           ├── Read (direct file reading)
-                           ├── Grep (pattern matching)
-                           ├── Glob (file discovery)
-                           └── Bash (command execution)
+┌─ CLI Layer (flag.FlagSet)
+├─ Repository Management (git clone, local directories)
+├─ Claude Code Integration (exec.Command with --add-dir)
+├─ Parallel Processing (sync.WaitGroup, semaphores)
+├─ XML Parsing (strings, custom tag extraction)
+├─ Progress Tracking (atomic counters, thread-safe)
+└─ Output (Markdown files, JSON serialization)
 ```
 
-The direct approach eliminates the need for:
-- Docker containers
-- Ollama or embedding services
-- Vector database infrastructure
-- Embedding model resource requirements
+**Key Go Standard Library Usage:**
+- `encoding/json`: Structure and result serialization
+- `os/exec`: Invoking Claude CLI subprocess
+- `sync`: WaitGroup and Mutex for concurrency
+- `sync/atomic`: Lock-free progress counter updates
+- `flag`: Command-line argument parsing
+- `strings`, `filepath`: Text and path manipulation
 
-Source: README.md:27, README.md:282
+Sources: [main.go:1-17](main.go), [main.go:916-974](main.go)
 
-## Comparison with Alternative Approaches
+## Core Architecture
 
-### DeepWiki (Proprietary Service)
+wikigen operates in two distinct phases:
 
-DeepWiki (https://devin.ai/) is a proprietary service providing GUI-based wiki generation. Advantages include managed infrastructure and UI-driven workflow. Limitations include:
-- Requires web interface interaction for each repository
-- Cannot be integrated into automated CI/CD pipelines
-- Requires service subscription
-- Limited batch processing capability
-- Limited private repository support
+### Phase 1: Structure Determination
 
-Sources: article.md:27-29
-
-### DeepWiki-Open (Open Source, Infrastructure-Heavy)
-
-DeepWiki-Open (https://github.com/AsyncFuncAI/deepwiki-open) provides self-hosted wiki generation using RAG and embedding. While open source, it requires significant infrastructure:
-- Docker container orchestration
-- Ollama service for embeddings
-- Vector database (Qdrant or equivalent)
-- LLM backend configuration
-- Additional compute resources for embedding generation
-
-This complexity limits deployment to specialized infrastructure and increases operational burden.
-
-Sources: README.md:37, README.md:282, article.md:37
-
-### wikigen (Infrastructure-Minimal)
-
-wikigen offers a fundamentally different approach:
-- **Single Binary**: Compiles to a standalone executable with no runtime dependencies beyond Go standard library and system utilities (git)
-- **Direct Code Access**: Uses Claude Code's native tools rather than embedding-based search
-- **Reduced Complexity**: Eliminates vector database, embedding infrastructure, and container requirements
-- **CI/CD Integration**: Designed for GitHub Actions workflows and automated documentation updates
-- **Batch Processing**: Native support for processing multiple repositories with parallelism
-- **Local or Remote**: Can work with remote repositories or local directories
-
-Sources: README.md:27-28, article.md:58-72
-
-## Core Architecture Overview
-
-### Execution Flow
-
-```
-User Input
-    ↓
-[Repository Validation] → owner/repo format check, security validation
-    ↓
-[Repository Retrieval] → git clone (SSH or HTTPS+PAT)
-    ↓
-[Structure Determination] → claude -p generates XML wiki structure
-    ↓
-[Home & Sidebar Generation] → Creates landing page and navigation
-    ↓
-[Parallel Page Generation] → 2-phase concurrent processing
-    ├── Per-repository parallelism (-p flag)
-    └── Per-page parallelism (-pp flag)
-    ↓
-[Error Handling & Retry] → Failed pages retry up to 3 times
-    ↓
-[Output Format] → GitHub Wiki-compatible Markdown files
-    ↓
-[Results] → Success status, JSON output (optional), error log
+```mermaid
+graph TD
+    A["Clone Repos / Use Local Dir"] -->|Pass to Claude| B["Structure Prompt"]
+    B -->|claude -p --add-dir| C["Claude Code + Tools"]
+    C -->|Uses: Read, Grep, Glob, Bash| D["Analyze Codebase"]
+    D -->|Return XML| E["Parse Pages"]
+    E -->|Extract Title, Filename, Description| F["WikiPage List"]
+    F --> G["Write Home.md & _Sidebar.md"]
+    G -->|Proceed to Phase 2| H["Page Generation"]
 ```
 
-Sources: main.go:474-638, main.go:1019-1069
+In Phase 1, the system invokes Claude Code with a structured prompt asking it to analyze the repository and determine what documentation pages are needed. Claude Code uses its native tools to read source files, search for patterns, discover files, and run shell commands. It returns an XML structure defining all wiki pages.
 
-### Two-Phase Architecture
+### Phase 2: Parallel Page Generation
 
-wikigen employs a two-phase approach to documentation generation:
+```mermaid
+graph TD
+    A["WikiPage List"] --> B["Distribute to Workers"]
+    B -->|Per-page prompt| C["Worker 1"]
+    B -->|Per-page prompt| D["Worker 2"]
+    B -->|Per-page prompt| E["Worker N"]
+    C -->|claudeCall| F["Generate Page 1"]
+    D -->|claudeCall| G["Generate Page 2"]
+    E -->|claudeCall| H["Generate Page N"]
+    F -->|Write .md| I["Collect Results"]
+    G -->|Write .md| I
+    H -->|Write .md| I
+    I --> J["Error Logging & Results"]
+```
 
-**Phase 1: Structure Determination**
-- Claude analyzes the complete repository using Read, Grep, Glob, and Bash tools
-- Generates XML describing: page titles, filenames, descriptions, relationships
-- Validates that all pages map to actual code artifacts
-- Creates Home.md (table of contents) and _Sidebar.md (navigation)
+In Phase 2, each page is generated independently by spawning a separate Claude Code invocation with the page-specific prompt. Up to N pages can be processed concurrently (configurable via `-pp` flag). Each generation is automatically retried up to 3 times if it fails.
 
-**Phase 2: Parallel Page Generation**
-- Each page is assigned to a worker goroutine with semaphore-based concurrency limiting
-- Pages are generated independently with full repository context
-- Immediate file saving preserves partial progress if interrupted
-- Automatic retry mechanism (up to 3 attempts) handles transient failures
+Sources: [main.go:495-667](main.go), [main.go:558-646](main.go)
 
-Sources: main.go:526-548, main.go:565-638
+## Key Data Structures
 
-## Documentation Generation Policy
+### WikiPage
+Represents a single documentation page to be generated.
 
-wikigen implements a disciplined approach to documentation scope, categorizing content as either factual (derived directly from code) or high-confidence inference:
+```go
+type WikiPage struct {
+    ID          string
+    Title       string
+    Filename    string
+    Description string
+    Content     string
+}
+```
 
-### Tier A: Factual Documentation (Code-Direct)
-- System overview and project purpose
-- Architecture and design patterns
-- API specifications and endpoints
-- Data models and database schema
-- Configuration and environment variables
-- Build and deployment procedures
-- Testing structure and strategies
-- Authentication and authorization flows
-- Error handling mechanisms
-- External integrations
+Sources: [main.go:62-68](main.go)
 
-### Tier B: High-Confidence Inferences (Code-Pattern Based)
-- Processing flows derived from function call chains
-- Security design inferred from middleware and validation patterns
-- Performance considerations from caching and optimization patterns
+### RepoEntry
+Represents a repository to be documented, supporting both remote and local repositories.
 
-### Tier C: Non-Generated Content (Avoided)
-- Business requirements (not in code)
-- Risk assessments or SLAs (speculative)
-- User guides or tutorials (beyond code scope)
-- Speculation without evidence
+```go
+type RepoEntry struct {
+    Project  string  // group name (empty = standalone)
+    Repo     string  // owner/repo or display name for local
+    LocalDir string  // local directory path (empty = remote repo)
+}
+```
 
-The implementation enforces this policy through prompts that explicitly instruct Claude to omit unsupported claims rather than speculating.
+Sources: [main.go:72-76](main.go)
 
-Sources: README.md:193-206, main.go:183-273
+### Progress
+Thread-safe progress tracking with atomic counters.
 
-## Input Validation and Security
+```go
+type Progress struct {
+    mu         sync.Mutex
+    totalItems int
+    doneItems  int32
+    current    map[string]string
+}
+```
 
-wikigen validates all repository inputs to prevent injection attacks and path traversal:
+This structure uses `sync.Mutex` for critical sections and `atomic.AddInt32` for lock-free counter updates, allowing efficient progress updates without blocking concurrent generation.
+
+Sources: [main.go:21-26](main.go)
+
+### WikiResult
+JSON-serializable result structure for each wiki generation task.
+
+```go
+type WikiResult struct {
+    Project    string           `json:"project"`
+    Repos      []string         `json:"repos"`
+    OutputDir  string           `json:"output_dir"`
+    Pages      []WikiPageResult `json:"pages"`
+    TotalPages int              `json:"total_pages"`
+    Failed     int              `json:"failed"`
+    Duration   string           `json:"duration"`
+    Status     string           `json:"status"`
+}
+```
+
+Sources: [main.go:117-126](main.go)
+
+## Claude Code Integration
+
+wikigen invokes Claude Code via subprocess with the `claudeCall` function:
+
+```go
+func claudeCall(claudePath, model string, repoDirs []string, systemPrompt, prompt, workDir string) (string, error) {
+    args := []string{"-p", "--output-format", "text", "--dangerously-skip-permissions"}
+    if model != "" {
+        args = append(args, "--model", model)
+    }
+    for _, dir := range repoDirs {
+        args = append(args, "--add-dir", dir)
+    }
+    if systemPrompt != "" {
+        args = append(args, "--system-prompt", systemPrompt)
+    }
+
+    cmd := exec.Command(claudePath, args...)
+    cmd.Stdin = strings.NewReader(prompt)
+    // ... execution and output handling
+}
+```
+
+Key aspects:
+- **`--add-dir`**: Passes each repository directory so Claude Code can access files
+- **`--output-format text`**: Expects plain text output (XML for structure, Markdown for pages)
+- **`--dangerously-skip-permissions`**: Assumes all permissions are pre-authorized
+- **stdin**: Passes the generation prompt as standard input
+- **stdout**: Receives the generated content or XML structure
+
+Sources: [main.go:137-164](main.go)
+
+## Parallel Processing Strategy
+
+wikigen uses two levels of parallelism:
+
+1. **Repository-Level Parallelism** (`-p` flag): Multiple projects/wikis processed simultaneously via semaphore channel
+2. **Page-Level Parallelism** (`-pp` flag): Multiple pages within each wiki generated concurrently
+
+```mermaid
+graph TD
+    A["Task Queue"] -->|Semaphore Sem1| B["Project 1"]
+    A -->|Semaphore Sem1| C["Project 2"]
+    A -->|Semaphore Sem1| D["Project N"]
+    B -->|Semaphore Sem2| E["Page 1"]
+    B -->|Semaphore Sem2| F["Page 2"]
+    B -->|Semaphore Sem2| G["Page M"]
+    E --> H["Claude Code"]
+    F --> H
+    G --> H
+    H --> I["File System Write"]
+```
+
+**Orchestration Pattern:**
+- Outer WaitGroup for projects
+- Semaphore channel with capacity N (repository parallelism)
+- Inner semaphore for pages per project
+- Atomic counters for progress updates
+
+Sources: [main.go:1063-1093](main.go), [main.go:595-646](main.go)
+
+## Input Processing and Validation
+
+### Repository Format Support
+
+wikigen supports multiple input formats:
+
+```
+# Standalone repositories (one wiki per repo)
+owner/repo
+/path/to/local/repo
+
+# Grouped repositories (multiple repos in one wiki)
+myproject:owner/frontend
+myproject:owner/backend
+myproject:/path/to/shared
+```
+
+### Input Validation Rules
+
+wikigen validates all inputs to prevent injection attacks:
 
 ```go
 var validRepoPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
@@ -205,77 +248,169 @@ func validateRepo(repo string) error {
 }
 ```
 
-Repository inputs must:
-- Match the `owner/repo` format exactly
-- Reject path traversal sequences (`..`)
-- Reject shell metacharacters (`;`, `&`, `|`, `` ` ``, `$`, `()`, `{}`, `[]`, `!`, `~`)
+- **Format**: Must match `owner/repo` pattern with alphanumeric characters, dots, and hyphens
+- **Path Traversal**: Rejects `..` sequences
+- **Shell Injection**: Blocks shell metacharacters (`;`, `&`, `|`, backtick, `$`, parentheses, etc.)
 
-Sources: main.go:79-92
+Sources: [main.go:80-102](main.go), [main.go:104-113](main.go)
 
-## Output Format and Structure
+## Output Structure
 
-wikigen generates GitHub Wiki-compatible directory structures:
+wikigen generates GitHub Wiki-compatible Markdown files:
 
 ```
-wiki-output/{project}/
-  Home.md                    # Landing page with project description and table of contents
-  _Sidebar.md                # Navigation sidebar with page links
-  System-Overview.md         # Project purpose, tech stack, architecture overview
-  Architecture-Design.md     # System architecture, component relationships
-  API-Specification.md       # API endpoints, request/response formats
-  Data-Model.md             # Database schema, data relationships
-  [Additional pages based on detected repository structure]
-  _errors.log               # Error details (created only if generation errors occur)
+wiki-output/
+  {project}/
+    Home.md              ← Landing page with table of contents
+    _Sidebar.md          ← Navigation sidebar
+    System-Overview.md
+    Architecture.md
+    ...other pages...
+    _errors.log          ← Created only if errors occurred
 ```
 
-All files are UTF-8 encoded Markdown compatible with GitHub's wiki rendering. Page names use hyphen-separated formatting (space-to-hyphen conversion). The output can be directly pushed to `{repo}.wiki.git` repositories.
+Each page is a standalone `.md` file with GitHub Wiki link format.
 
-Sources: main.go:640-667, README.md:110-123
+Sources: [main.go:576-577](main.go), [main.go:483-491](main.go)
 
-## Supported Languages
+## Error Handling and Retry Mechanism
 
-wikigen generates documentation in the following languages via the `-lang` flag:
+### Automatic Retry Strategy
 
-- Japanese (ja) — Default
-- English (en)
-- Mandarin Chinese (zh)
-- Traditional Chinese (zh-tw)
-- Spanish (es)
-- Korean (kr)
-- Vietnamese (vi)
-- Brazilian Portuguese (pt-br)
-- French (fr)
-- Russian (ru)
+Each page generation attempts up to 3 retries:
 
-Sources: main.go:364-376
+```go
+maxRetries := 3
+for attempt := 1; attempt <= maxRetries; attempt++ {
+    os.Remove(filename)  // Clear previous attempt
+    _, err := claudeCall(...)
+    if err != nil {
+        continue
+    }
+    // Verify file was written and meets minimum size
+    written, readErr := os.ReadFile(filename)
+    if readErr == nil && len(written) > 100 {
+        success = true
+        break
+    }
+}
+```
 
-## Performance Characteristics
+Retry conditions:
+- Claude Code process error
+- Missing output file after execution
+- Output file size < 100 bytes (considered too small/incomplete)
 
-### Parallelism
+### Error Logging
 
-wikigen supports two levels of parallelism:
+Failed pages are logged to `_errors.log` with timestamps:
 
-- **Repository-Level** (`-p` flag): Process multiple repositories concurrently (default: 1)
-- **Page-Level** (`-pp` flag): Generate multiple pages per repository concurrently (default: 3)
+```go
+func appendError(dir, msg string) {
+    errFile := filepath.Join(dir, "_errors.log")
+    f, err := os.OpenFile(errFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+    if err != nil {
+        return
+    }
+    defer f.Close()
+    fmt.Fprintf(f, "[%s] %s\n", time.Now().Format("15:04:05"), msg)
+}
+```
 
-This two-tier approach allows efficient resource utilization for batch processing while maintaining responsive page generation for large repositories.
+Sources: [main.go:611-641](main.go), [main.go:483-491](main.go)
 
-### Processing Model
+## Generation Prompts
 
-- **Shallow Clone**: Uses `--depth=1 --single-branch` for faster repository retrieval
-- **Semaphore-Based Concurrency**: Goroutine workers with semaphore channels prevent resource exhaustion
-- **Atomic Progress Updates**: Real-time progress tracking with no contention locks on counter updates
-- **Immediate Page Saving**: Files written immediately upon completion, preserving partial progress
+### Structure Determination Prompt
 
-Sources: main.go:167, main.go:567, main.go:578, main.go:601-612
+wikigen provides Claude Code with a structured prompt that:
+- Lists documentation categories (System Overview, Architecture, API, etc.)
+- Instructs Claude to analyze ONLY what exists in code
+- Requests XML output with page definitions
+- Emphasizes facts over speculation
+
+The system uses an XML constraint prompt:
+
+```go
+const xmlSystemPrompt = `CRITICAL INSTRUCTIONS FOR XML RESPONSES:
+When the user requests XML output:
+1. Return ONLY the raw XML - no markdown code fences, no backticks, no explanation
+2. Do NOT wrap XML in triple backticks or markdown code blocks
+3. Do NOT add any text before or after the XML
+4. Start directly with the opening XML tag and end with the closing XML tag
+5. Ensure the XML is well-formed and valid`
+```
+
+Sources: [main.go:196-202](main.go), [main.go:204-294](main.go)
+
+### Page Generation Prompt
+
+Each page receives:
+- Project name and repository list
+- Page title and description
+- Complete list of other pages for cross-linking
+- Instructions to use Read, Grep, Glob, Bash tools
+- Output format requirements (Markdown, citations, code snippets, diagrams)
+
+Sources: [main.go:296-383](main.go)
+
+## Command-Line Interface
+
+wikigen accepts both environment variables and CLI flags, with CLI flags taking precedence:
+
+```bash
+# Single repo
+./wikigen owner/repo
+
+# Multiple repos
+./wikigen owner/repo1 owner/repo2
+
+# From file with parallelism
+./wikigen -f repos.txt -p 2 -pp 5
+
+# Dry run (structure only)
+./wikigen -dry-run owner/repo
+
+# JSON output
+./wikigen -json owner/repo
+
+# Retry failed pages
+./wikigen -retry
+
+# Specify model and language
+./wikigen -model haiku -lang en owner/repo
+```
+
+Configuration is loaded from `.env` and `.env.local` files before CLI parsing.
+
+Sources: [main.go:916-974](main.go)
+
+## Progress Tracking
+
+wikigen displays real-time progress with percentage completion and current task:
+
+```
+[1/3 33%] project1 📝 5/20 (25%) API-Specification | project2 📥 cloning...
+```
+
+Progress updates use:
+- Atomic counters for lock-free updates
+- Mutex-protected current task map
+- ANSI escape codes for terminal clearing
+- Real-time percentage calculation
+
+Sources: [main.go:19-58](main.go)
 
 ## Related Pages
 
-- [Installation & Setup](Installation-Setup) — Prerequisites, build instructions, environment configuration
-- [CLI Usage & Commands](CLI-Usage-Commands) — Complete command reference, flags, input formats
-- [Architecture & Design](Architecture-Design) — Detailed system architecture, workflow phases, design decisions
-- [Code Structure & Components](Code-Structure-Components) — Main data types, key functions, module organization
-- [Configuration & Environment Variables](Configuration-Environment) — Configuration options, environment variable reference
-- [Parallel Processing & Concurrency](Parallel-Processing-Concurrency) — Goroutine architecture, semaphore usage, synchronization
-- [Claude Code Integration](Claude-Code-Integration) — Claude CLI invocation, tool access, prompt design
-- [GitHub Actions Integration](GitHub-Actions-Integration) — Automated wiki generation on push, workflow setup
+- [Architecture & Design](Architecture-Design) — Detailed system design and generation pipeline
+- [CLI Usage & Commands](CLI-Usage-Commands) — Complete command-line reference
+- [Configuration & Environment](Configuration-Environment) — Environment variables and .env setup
+- [Input Formats & Repository Configuration](Input-Formats-Repository-Configuration) — Repository input formats and parsing
+- [Authentication & Git Integration](Authentication-Git-Integration) — SSH and PAT authentication methods
+- [Output Format & Wiki Structure](Output-Format-Wiki-Structure) — GitHub Wiki-compatible output structure
+- [Error Handling & Retry Mechanism](Error-Handling-Retry-Mechanism) — Error handling and automatic retries
+- [Parallel Processing & Performance](Parallel-Processing-Performance) — Concurrency and performance tuning
+- [Input Validation & Security](Input-Validation-Security) — Input validation and security measures
+- [Claude Code Integration](Claude-Code-Integration) — Claude Code invocation and tool use
+- [Wiki Generation Processing Flow](Wiki-Generation-Processing-Flow) — Two-phase generation process details
